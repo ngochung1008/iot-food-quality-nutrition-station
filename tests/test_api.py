@@ -547,9 +547,10 @@ def _run_e2e_test_body():
         assert fish_item["unit_price_per_kg"] > 0
 
         # Kiểm tra gói dữ liệu JSON đầy đủ từ /api/station/inspect
-        client.post("/api/station/simulate/weight", json={"weight_gram": 1200.0})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 1200.0})
         r_insp_full = client.post(
             "/api/station/inspect",
+            headers=recv_hdr,
             json={"override_label": "Fish", "override_quality": "FRESH", "workflow_mode": "AUTO"},
         )
         assert r_insp_full.status_code == 200
@@ -564,9 +565,10 @@ def _run_e2e_test_body():
 
         # 5. Nhân viên tiếp nhận cân đối chiếu tại Trạm cân
         # 5a. Khối lượng thiếu (< 95%) -> bị từ chối tích xanh
-        client.post("/api/station/simulate/weight", json={"weight_gram": 500.0})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 500.0})
         client.post(
             "/api/station/inspect",
+            headers=recv_hdr,
             json={"override_label": "Fish", "override_quality": "FRESH", "workflow_mode": "AUTO"},
         )
         r_short = client.post(
@@ -577,8 +579,12 @@ def _run_e2e_test_body():
         assert r_short.status_code == 400
 
         # 5b. Thực phẩm hư hỏng (REJECTED) -> bị từ chối tích xanh
-        client.post("/api/station/simulate/weight", json={"weight_gram": 1200.0})
-        client.post("/api/station/inspect", json={"override_label": "Rotten_Fish", "override_quality": "REJECTED"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 1200.0})
+        client.post(
+            "/api/station/inspect",
+            headers=recv_hdr,
+            json={"override_label": "Rotten_Fish", "override_quality": "REJECTED"},
+        )
         r_rotten = client.post(
             f"/api/kitchen/orders/{order_id}/check-item",
             headers=recv_hdr,
@@ -587,8 +593,8 @@ def _run_e2e_test_body():
         assert r_rotten.status_code == 400
 
         # 5c. Kích hoạt active-order + Đặt Fish tươi đủ 1200g -> TỰ ĐỘNG TÍCH XANH dòng 1
-        assert client.post("/api/station/active-order", json={"order_id": order_id}).status_code == 200
-        client.post("/api/station/inspect", json={"override_label": "Fish", "override_quality": "FRESH"})
+        assert client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": order_id}).status_code == 200
+        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Fish", "override_quality": "FRESH"})
         r_ord_mid = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr)
         assert r_ord_mid.status_code == 200
         d1_ord = r_ord_mid.json()
@@ -597,8 +603,8 @@ def _run_e2e_test_body():
         log1_id = next(i["log_id"] for i in d1_ord["items"] if i["id"] == fish_item["id"])
 
         # 5d. Đặt Tomato tươi 790g (>= 95% của 800g) -> TỰ ĐỘNG TÍCH XANH dòng 2 -> HOÀN THÀNH ĐƠN HÀNG
-        client.post("/api/station/simulate/weight", json={"weight_gram": 790.0})
-        client.post("/api/station/inspect", json={"override_label": "Tomato", "override_quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 790.0})
+        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Tomato", "override_quality": "FRESH"})
         r_ord_done = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr)
         assert r_ord_done.status_code == 200
         d2_ord = r_ord_done.json()
@@ -609,16 +615,15 @@ def _run_e2e_test_body():
         assert d2_ord["actual_summary"]["total_kcal"] > 0
         log2_id = next(i["log_id"] for i in d2_ord["items"] if i["id"] == tomato_item["id"])
 
-        # Kiểm tra nút Reset phiên & Reset phiếu hoàn thành để demo lại
-        r_reset_station = client.post("/api/station/reset", json={"reset_order": True, "order_id": order_id})
+        # Kiểm tra nút Reset phiên trạm cân (RECEIVER) & phân quyền Reset phiếu (chỉ CHEF)
+        r_reset_station = client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
         assert r_reset_station.status_code == 200
         rs_json = r_reset_station.json()
         assert rs_json["snapshot"]["state"] == "IDLE"
         assert rs_json["snapshot"]["latest_inspection"] is None
-        assert rs_json["order"]["status"] == "PENDING"
-        assert rs_json["order"]["progress"]["completed"] == 0
 
         # RECEIVER không được phép tự ý reset phiếu hoặc bổ sung nguyên liệu phát sinh (403)
+        assert client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": True, "order_id": order_id}).status_code == 403
         assert client.post(f"/api/kitchen/orders/{order_id}/reset", headers=recv_hdr).status_code == 403
         assert (
             client.post(
@@ -635,8 +640,8 @@ def _run_e2e_test_body():
 
         # Kiểm tra bổ sung nguyên liệu phát sinh ngoài danh sách phiếu (+ Bổ sung vào phiếu & Tích xanh)
         old_kcal = r_reset_order.json()["order"]["total_kcal"]
-        client.post("/api/station/simulate/weight", json={"weight_gram": 350.0})
-        client.post("/api/station/inspect", json={"override_label": "Banana", "override_quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 350.0})
+        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Banana", "override_quality": "FRESH"})
         r_extra_done = client.post(
             f"/api/kitchen/orders/{order_id}/add-extra-item",
             headers=chef_hdr,
@@ -670,9 +675,9 @@ def _run_e2e_test_body():
         with get_db_conn() as conn:
             conn.execute("UPDATE procurement_items SET actual_gram = 123.0 WHERE id = ?", (carrot_item_id,))
 
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/simulate/weight", json={"weight_gram": 510.0})
-        r_c1 = client.post("/api/station/inspect", json={"override_label": "Carrot", "override_quality": "FRESH"})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 510.0})
+        r_c1 = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Carrot", "override_quality": "FRESH"})
         assert r_c1.status_code == 200
         # Lần tự động khớp khi chưa COMPLETED -> lấy đúng ~510g, KHÔNG thành 123 + 510 = 633g
         ord_after_carrot = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
@@ -703,19 +708,19 @@ def _run_e2e_test_body():
         carrot_acc = next(i for i in acc_ord["items"] if i["id"] == carrot_item_id)
         assert round(carrot_acc["actual_gram"], 1) == round(carrot_row["actual_gram"] + 200.0, 1)
 
-        # 6. Báo cáo, Export CSV/XLSX & Calibration (Admin)
+        # 6. Báo cáo, Export CSV/XLSX (CHEF) & Calibration (ADMIN)
         # Kiểm tra nút Tare / Về 0g đặt nắp nhôm (230g) -> đưa ngay về 0.0g & IDLE
-        client.post("/api/station/simulate/weight", json={"weight_gram": 230.0})
-        r_tare = client.post("/api/station/tare")
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 230.0})
+        r_tare = client.post("/api/station/tare", headers=recv_hdr)
         assert r_tare.status_code == 200
         assert r_tare.json()["weight_gram"] == 0.0
         assert r_tare.json()["snapshot"]["state"] == "IDLE"
 
-        r_csv = client.get("/api/reports/export.csv")
+        r_csv = client.get("/api/reports/export.csv", headers=chef_hdr)
         assert r_csv.status_code == 200
         assert "Cà chua chín" in r_csv.content.decode("utf-8")
 
-        r_xlsx = client.get("/api/reports/export.xlsx")
+        r_xlsx = client.get("/api/reports/export.xlsx", headers=chef_hdr)
         assert r_xlsx.status_code == 200
         assert len(r_xlsx.content) > 500
 
@@ -736,11 +741,11 @@ def _run_e2e_test_body():
             assert msg["event"] == "snapshot"
             assert msg["data"]["mock_hardware"] is True
 
-        # Dọn dẹp dữ liệu test
-        client.delete(f"/api/logs/{log1_id}", headers=admin_hdr)
-        client.delete(f"/api/logs/{log2_id}", headers=admin_hdr)
-        client.delete(f"/api/logs/{extra_log_id}", headers=admin_hdr)
-        client.delete(f"/api/logs/{carrot_log_id}", headers=admin_hdr)
+        # Dọn dẹp dữ liệu test (CHEF xóa log & món ăn)
+        client.delete(f"/api/logs/{log1_id}", headers=chef_hdr)
+        client.delete(f"/api/logs/{log2_id}", headers=chef_hdr)
+        client.delete(f"/api/logs/{extra_log_id}", headers=chef_hdr)
+        client.delete(f"/api/logs/{carrot_log_id}", headers=chef_hdr)
         client.delete(f"/api/kitchen/dishes/{dish_id}", headers=chef_hdr)
 
 
@@ -794,12 +799,12 @@ def test_multibatch_accumulation_and_optimizations():
         batch1_g = round(req_g * 0.4, 1)
         batch2_g = round(req_g * 0.65, 1)
 
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/active-order", json={"order_id": order_id})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": order_id})
 
         # Mẻ 1 (40% định lượng) -> tự chuyển PARTIAL, chưa COMPLETED
-        client.post("/api/station/simulate/weight", json={"weight_gram": batch1_g})
-        r_b1 = client.post("/api/station/inspect", json={"override_label": "Fish", "override_quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": batch1_g})
+        r_b1 = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Fish", "override_quality": "FRESH"})
         assert r_b1.status_code == 200
         ord_mid = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         fish_mid = next(i for i in ord_mid["items"] if i["id"] == fish_item["id"])
@@ -808,9 +813,9 @@ def test_multibatch_accumulation_and_optimizations():
         log_b1 = fish_mid["log_id"]
 
         # Nhấc rổ 1 về IDLE rồi đặt rổ 2 (65% định lượng) -> tổng 105% -> COMPLETED (Tích xanh)
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/simulate/weight", json={"weight_gram": batch2_g})
-        r_b2 = client.post("/api/station/inspect", json={"override_label": "Fish", "override_quality": "FRESH"})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": batch2_g})
+        r_b2 = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Fish", "override_quality": "FRESH"})
         assert r_b2.status_code == 200
         ord_done = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         fish_done = next(i for i in ord_done["items"] if i["id"] == fish_item["id"])
@@ -818,16 +823,17 @@ def test_multibatch_accumulation_and_optimizations():
         assert abs(fish_done["actual_gram"] - (batch1_g + batch2_g)) < 0.2
         log_b2 = fish_done["log_id"]
 
-        # 4. Kiểm tra đồng bộ xóa log trừ ngược daily_nutrition_analytics & phân quyền ADMIN
+        # 4. Kiểm tra đồng bộ xóa log trừ ngược daily_nutrition_analytics & phân quyền CHEF
         assert client.delete(f"/api/logs/{log_b2}", headers=recv_hdr).status_code == 403
+        assert client.delete(f"/api/logs/{log_b2}", headers=admin_hdr).status_code == 403
         before_kpi = get_summary_kpis(days=7)["today"]
-        assert client.delete(f"/api/logs/{log_b2}", headers=admin_hdr).status_code == 200
+        assert client.delete(f"/api/logs/{log_b2}", headers=chef_hdr).status_code == 200
         after_kpi = get_summary_kpis(days=7)["today"]
         assert after_kpi["total_batches"] == max(0, before_kpi["total_batches"] - 1)
         assert after_kpi["total_kcal"] <= before_kpi["total_kcal"]
 
         # Xóa log mẻ 1 & kiểm tra _cleanup_old_captures(max_files=2)
-        client.delete(f"/api/logs/{log_b1}", headers=admin_hdr)
+        client.delete(f"/api/logs/{log_b1}", headers=chef_hdr)
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_cap = Path(tmpdir)
             for idx in range(5):
@@ -1005,10 +1011,10 @@ def test_context_and_weight_aware_reranking():
         orig_det = station_service.state_machine.detector
         station_service.state_machine.detector = _ConfusedDetector()
         try:
-            client.post("/api/station/reset", json={"reset_order": False})
-            client.post("/api/station/active-order", json={"order_id": order_id})
-            client.post("/api/station/simulate/weight", json={"weight_gram": float(egg_item["required_gram"])})
-            r_insp = client.post("/api/station/inspect", json={})
+            client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+            client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": order_id})
+            client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": float(egg_item["required_gram"])})
+            r_insp = client.post("/api/station/inspect", headers=recv_hdr, json={})
             assert r_insp.status_code == 200, r_insp.text
             insp = r_insp.json()["inspection"]
             assert insp["detected_class"] == "Egg"
@@ -1020,7 +1026,7 @@ def test_context_and_weight_aware_reranking():
             egg_after = next(i for i in ord_after["items"] if i["id"] == egg_item["id"])
             assert egg_after["status"] == "COMPLETED"
             if egg_after.get("log_id"):
-                client.delete(f"/api/logs/{egg_after['log_id']}", headers=admin_hdr)
+                client.delete(f"/api/logs/{egg_after['log_id']}", headers=chef_hdr)
         finally:
             station_service.state_machine.detector = orig_det
 
@@ -1059,12 +1065,12 @@ def test_order_reset_does_not_accumulate_stale_logs_cost_or_kcal():
         assert r_ord.status_code == 200, r_ord.text
         order_id = r_ord.json()["id"]
 
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/active-order", json={"order_id": order_id})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": order_id})
 
         # Lần cân 1 (55.0g) & Lần cân 2 (60.6g sau reset lần 1)
-        client.post("/api/station/simulate/weight", json={"weight_gram": 55.0})
-        client.post("/api/station/inspect", json={"override_label": "Egg", "override_quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 55.0})
+        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Egg", "override_quality": "FRESH"})
         ord1 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         log1_id = ord1["items"][0]["log_id"]
 
@@ -1077,8 +1083,8 @@ def test_order_reset_does_not_accumulate_stale_logs_cost_or_kcal():
         assert rst_ord["actual_summary"]["total_kcal"] == 0.0
 
         # Cân lại 60.6g Egg (55.000 đ/kg) -> tổng tiền phải đúng 3.333 đ, Calo đúng 88.5 kcal (không cộng dồn lần 1)
-        client.post("/api/station/simulate/weight", json={"weight_gram": 60.6})
-        client.post("/api/station/inspect", json={"override_label": "Egg", "override_quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 60.6})
+        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Egg", "override_quality": "FRESH"})
         ord2 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         log2_id = ord2["items"][0]["log_id"]
         assert ord2["status"] == "COMPLETED"
@@ -1088,9 +1094,9 @@ def test_order_reset_does_not_accumulate_stale_logs_cost_or_kcal():
 
         # Dọn dẹp
         if log1_id:
-            client.delete(f"/api/logs/{log1_id}", headers=admin_hdr)
+            client.delete(f"/api/logs/{log1_id}", headers=chef_hdr)
         if log2_id:
-            client.delete(f"/api/logs/{log2_id}", headers=admin_hdr)
+            client.delete(f"/api/logs/{log2_id}", headers=chef_hdr)
         client.delete(f"/api/kitchen/dishes/{dish_id}", headers=chef_hdr)
 
 
@@ -1133,17 +1139,19 @@ def test_delete_procurement_order_and_dish():
         order_id = r_ord.json()["id"]
 
         # Gắn active_order_id và cân 1 mẻ để có intake_log gắn vào phiếu
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/active-order", json={"order_id": order_id})
-        client.post("/api/station/simulate/weight", json={"weight_gram": 200.0})
-        client.post("/api/station/inspect", json={"override_label": "Tomato", "override_quality": "FRESH"})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": order_id})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 200.0})
+        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Tomato", "override_quality": "FRESH"})
         ord_data = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         log_id = ord_data["items"][0]["log_id"]
         assert log_id
 
-        # 2. RECEIVER không được phép xóa phiếu hoặc món ăn (403)
+        # 2. RECEIVER & ADMIN không được phép xóa phiếu hoặc món ăn (403)
         assert client.delete(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).status_code == 403
         assert client.delete(f"/api/kitchen/dishes/{dish_id}", headers=recv_hdr).status_code == 403
+        assert client.delete(f"/api/kitchen/orders/{order_id}", headers=admin_hdr).status_code == 403
+        assert client.delete(f"/api/kitchen/dishes/{dish_id}", headers=admin_hdr).status_code == 403
 
         # 3. CHEF xóa phiếu -> 200 OK, xóa order & items, active_order_id về None, log được giữ lại và gỡ order_id
         r_del_ord = client.delete(f"/api/kitchen/orders/{order_id}", headers=chef_hdr)
@@ -1161,14 +1169,14 @@ def test_delete_procurement_order_and_dish():
             items_cnt = conn.execute("SELECT COUNT(*) AS c FROM procurement_items WHERE order_id = ?", (order_id,)).fetchone()["c"]
             assert items_cnt == 0
 
-        # 4. ADMIN/CHEF xóa món ăn -> 200 OK, không còn trong GET /api/kitchen/dishes
-        r_del_dish = client.delete(f"/api/kitchen/dishes/{dish_id}", headers=admin_hdr)
+        # 4. Chỉ CHEF mới được xóa món ăn -> 200 OK, không còn trong GET /api/kitchen/dishes
+        r_del_dish = client.delete(f"/api/kitchen/dishes/{dish_id}", headers=chef_hdr)
         assert r_del_dish.status_code == 200
         dishes_now = client.get("/api/kitchen/dishes", headers=chef_hdr).json()
         assert all(d["id"] != dish_id for d in dishes_now)
 
         # Dọn dẹp log test
-        client.delete(f"/api/logs/{log_id}", headers=admin_hdr)
+        client.delete(f"/api/logs/{log_id}", headers=chef_hdr)
 
 
 def test_commercial_quality_guards_and_excel_export():
@@ -1314,13 +1322,14 @@ def test_commercial_quality_guards_and_excel_export():
         order_id = order["id"]
         fish_item = next(i for i in order["items"] if i["class_name"] == "Fish")
 
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/active-order", json={"order_id": order_id})
-        client.post("/api/station/simulate/weight", json={"weight_gram": float(fish_item["required_gram"])})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": order_id})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": float(fish_item["required_gram"])})
 
         # 3a. Khi WARNING ở Luồng 1 (AUTO) -> KHÔNG được tự động tích xanh (item vẫn PENDING)
         r_warn = client.post(
             "/api/station/inspect",
+            headers=recv_hdr,
             json={"override_label": "Fish", "override_quality": "WARNING", "workflow_mode": "AUTO"},
         )
         assert r_warn.status_code == 200
@@ -1330,18 +1339,19 @@ def test_commercial_quality_guards_and_excel_export():
         assert fish_warn["status"] == "PENDING"
 
         # 3b. Override nhãn thủ công & chốt -> note phải lưu vết AI gốc
-        client.post("/api/station/override-food", json={"class_name": "Tomato"})
-        r_ovr_commit = client.post("/api/station/commit", json={"confirmed_by": "Nhân viên test"})
+        client.post("/api/station/override-food", headers=recv_hdr, json={"class_name": "Tomato"})
+        r_ovr_commit = client.post("/api/station/commit", headers=recv_hdr, json={"confirmed_by": "Nhân viên test"})
         assert r_ovr_commit.status_code == 200
         ovr_rec = r_ovr_commit.json()["receipt"]
         assert "Thủ công xác nhận (AI gốc:" in ovr_rec["note"]
 
         # 3c. Reject API -> lưu bản ghi REJECTED kèm lý do, không cộng vào phiếu
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/simulate/weight", json={"weight_gram": 250.0})
-        client.post("/api/station/inspect", json={"override_label": "Tomato", "override_quality": "WARNING"})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 250.0})
+        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Tomato", "override_quality": "WARNING"})
         r_rej = client.post(
             "/api/station/reject",
+            headers=recv_hdr,
             json={"reason": "Hàng dập nát / ôi thiu", "confirmed_by": "Nguyễn Chánh Khiêm"},
         )
         assert r_rej.status_code == 200, r_rej.text
@@ -1349,27 +1359,27 @@ def test_commercial_quality_guards_and_excel_export():
         assert rej_rec["quality_status"] == "REJECTED"
         assert "Từ chối nhập kho - Lý do: Hàng dập nát / ôi thiu" in rej_rec["note"]
 
-        # 3d. Food update validation chặn số âm & edible_portion_percent = 0
-        foods = client.get("/api/foods").json()
+        # 3d. Food update validation chặn số âm & edible_portion_percent = 0 (Bếp trưởng)
+        foods = client.get("/api/foods", headers=chef_hdr).json()
         fid = foods[0]["id"]
-        assert client.put(f"/api/foods/{fid}", headers=admin_hdr, json={"unit_price_vnd_per_kg": -100}).status_code == 422
-        assert client.put(f"/api/foods/{fid}", headers=admin_hdr, json={"edible_portion_percent": 0}).status_code == 422
+        assert client.put(f"/api/foods/{fid}", headers=chef_hdr, json={"unit_price_vnd_per_kg": -100}).status_code == 422
+        assert client.put(f"/api/foods/{fid}", headers=chef_hdr, json={"edible_portion_percent": 0}).status_code == 422
 
-        # 3e. Xuất Excel .xlsx chứa đầy đủ cột mới & lọc đúng ngày
+        # 3e. Xuất Excel .xlsx chứa đầy đủ cột mới & lọc đúng ngày (Bếp trưởng)
         xlsx_bytes = export_logs_to_xlsx([ovr_rec, rej_rec])
         with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
             shared_xml = zf.read("xl/sharedStrings.xml").decode("utf-8", errors="ignore")
             for col in ("Mã phiếu", "Đơn giá (đ/kg)", "Thành tiền (đ)", "Người xác nhận"):
                 assert col in shared_xml, f"Thiếu cột Excel: {col}"
-        r_xlsx = client.get("/api/reports/export.xlsx?date_from=2026-11-25&date_to=2026-11-25")
+        r_xlsx = client.get("/api/reports/export.xlsx?date_from=2026-11-25&date_to=2026-11-25", headers=chef_hdr)
         assert r_xlsx.status_code == 200
 
         # Dọn dẹp
         if sm.session_active:
-            client.post("/api/station/session/end")
+            client.post("/api/station/session/end", headers=recv_hdr)
         client.delete(f"/api/kitchen/orders/{order_id}", headers=chef_hdr)
-        client.delete(f"/api/logs/{ovr_rec['id']}", headers=admin_hdr)
-        client.delete(f"/api/logs/{rej_rec['id']}", headers=admin_hdr)
+        client.delete(f"/api/logs/{ovr_rec['id']}", headers=chef_hdr)
+        client.delete(f"/api/logs/{rej_rec['id']}", headers=chef_hdr)
 
 
 def test_no_duplicate_accumulation_until_scale_returns_to_idle():
@@ -1411,12 +1421,12 @@ def test_no_duplicate_accumulation_until_scale_returns_to_idle():
         order_id = r_ord.json()["id"]
         pork_item_id = r_ord.json()["items"][0]["id"]
 
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/active-order", json={"order_id": order_id})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": order_id})
 
         # 2. Đặt 200g Pork lên cân -> AI nhận Pork -> actual_gram = 200.0g (PARTIAL)
-        client.post("/api/station/simulate/weight", json={"weight_gram": 200.0})
-        r1 = client.post("/api/station/inspect", json={"override_label": "Pork", "override_quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 200.0})
+        r1 = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
         assert r1.status_code == 200
         sm = station_service.state_machine
         assert sm._batch_accumulated_in_current_load is True
@@ -1428,14 +1438,14 @@ def test_no_duplicate_accumulation_until_scale_returns_to_idle():
         log1_id = pork_1["log_id"]
 
         # 3. KHÔNG nhấc vật ra: ấn /api/station/inspect nhiều lần & dao động sang 203g -> chỉ điều chỉnh thành 203.0g (KHÔNG thành 403.0g)
-        r_repeat = client.post("/api/station/inspect", json={"override_label": "Pork", "override_quality": "FRESH"})
+        r_repeat = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
         assert r_repeat.status_code == 200
         assert r_repeat.json()["inspection"]["batch_adjusted"] is True
         ord_repeat = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         assert next(i for i in ord_repeat["items"] if i["id"] == pork_item_id)["actual_gram"] == 200.0
 
-        client.post("/api/station/simulate/weight", json={"weight_gram": 203.0})
-        r2 = client.post("/api/station/inspect", json={"override_label": "Pork", "override_quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 203.0})
+        r2 = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
         assert r2.status_code == 200
         assert r2.json()["inspection"]["batch_adjusted"] is True
         ord_2 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
@@ -1449,7 +1459,7 @@ def test_no_duplicate_accumulation_until_scale_returns_to_idle():
         assert sm._batch_accumulated_in_current_load is True
 
         # Quét lại ở 210g -> chỉ điều chỉnh thành 210.0g (không cộng đúp)
-        client.post("/api/station/inspect", json={"override_label": "Pork", "override_quality": "FRESH"})
+        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
         ord_2b = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         pork_2b = next(i for i in ord_2b["items"] if i["id"] == pork_item_id)
         assert pork_2b["actual_gram"] == 210.0
@@ -1461,8 +1471,8 @@ def test_no_duplicate_accumulation_until_scale_returns_to_idle():
         assert sm.state == StationState.IDLE
         assert sm._batch_accumulated_in_current_load is False
 
-        client.post("/api/station/simulate/weight", json={"weight_gram": 150.0})
-        r3 = client.post("/api/station/inspect", json={"override_label": "Pork", "override_quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 150.0})
+        r3 = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
         assert r3.status_code == 200
         ord_3 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         pork_3 = next(i for i in ord_3["items"] if i["id"] == pork_item_id)
@@ -1471,13 +1481,13 @@ def test_no_duplicate_accumulation_until_scale_returns_to_idle():
 
         # Dọn dẹp
         if sm.session_active:
-            client.post("/api/station/session/end")
+            client.post("/api/station/session/end", headers=recv_hdr)
         client.delete(f"/api/kitchen/orders/{order_id}", headers=chef_hdr)
         client.delete(f"/api/kitchen/dishes/{dish_id}", headers=chef_hdr)
         if log1_id:
-            client.delete(f"/api/logs/{log1_id}", headers=admin_hdr)
+            client.delete(f"/api/logs/{log1_id}", headers=chef_hdr)
         if log2_id and log2_id != log1_id:
-            client.delete(f"/api/logs/{log2_id}", headers=admin_hdr)
+            client.delete(f"/api/logs/{log2_id}", headers=chef_hdr)
 
 
 def test_physical_panel_two_workflows_and_session_summary():
@@ -1553,37 +1563,38 @@ def test_physical_panel_two_workflows_and_session_summary():
 
         sm = station_service.state_machine
         assert sm is not None
-        client.post("/api/station/reset", json={"reset_order": False})
-        client.post("/api/station/active-order", json={"order_id": order_id})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": order_id})
 
         # 2. Khi session_active == False: LCD báo CHUA MO PHIEN / BAM BTN2 BAT DAU (khi 0g) hoặc <weight>g | BAM BTN2
         if sm.session_active:
-            client.post("/api/station/session/end")
+            client.post("/api/station/session/end", headers=recv_hdr)
         if sm.lcd and hasattr(sm.lcd, "clear_summary"):
             sm.lcd.clear_summary()
-        client.post("/api/station/simulate/weight", json={"weight_gram": 0.0})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 0.0})
         sm.update()
-        lcd_zero = client.get("/api/hardware/status").json()["lcd"]["details"]
+        lcd_zero = client.get("/api/hardware/status", headers=admin_hdr).json()["lcd"]["details"]
         assert lcd_zero["line1"].startswith("CHUA MO PHIEN")
         assert lcd_zero["line2"].startswith("BAM BTN2 BAT DAU")
 
-        client.post("/api/station/simulate/weight", json={"weight_gram": 120.0})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 120.0})
         sm.update()
         assert sm.state == StationState.IDLE
         assert sm.current_inspection is None
-        st_closed = client.get("/api/station/state").json()
+        st_closed = client.get("/api/station/state", headers=recv_hdr).json()
         assert st_closed["session_active"] is False
         assert st_closed["leds"]["status"] is False
-        lcd_closed = client.get("/api/hardware/status").json()["lcd"]["details"]
+        lcd_closed = client.get("/api/hardware/status", headers=admin_hdr).json()["lcd"]["details"]
         assert lcd_closed["line1"].startswith("CHUA MO PHIEN")
         assert "120" in lcd_closed["line2"] and "BAM BTN2" in lcd_closed["line2"]
 
-        client.post("/api/station/simulate/weight", json={"weight_gram": 0.0})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 0.0})
         sm.update()
 
         # 3. Nhấn BTN 2 (GPIO 17 - ngắn) -> Bắt đầu phiên (session_active = True, LED Status sáng)
         r_btn2_start = client.post(
             "/api/station/simulate/button",
+            headers=recv_hdr,
             json={"button": "BTN2", "hold_seconds": 0.1},
         )
         assert r_btn2_start.status_code == 200, r_btn2_start.text
@@ -1592,9 +1603,9 @@ def test_physical_panel_two_workflows_and_session_summary():
         assert snap_start["session_active"] is True
         assert snap_start["leds"]["status"] is True
 
-        # 4. Luồng 1 (AUTO): Đặt 300g Pork -> STABILIZING -> ổn định -> tự động AI + tích xanh + LED Success + LCD
-        client.post("/api/station/simulate/ai", json={"label": "Pork", "quality": "FRESH"})
-        client.post("/api/station/simulate/weight", json={"weight_gram": 300.0})
+        # 4. Luồng 1 (AUTO): Đặt 300g Pork -> STABILIZING -> ổn định -> tự động AI + tích xanh + LED Success + LCD Bước 3/Bước 4
+        client.post("/api/station/simulate/ai", headers=recv_hdr, json={"label": "Pork", "quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 300.0})
         assert sm.update() == StationState.STABILIZING.value
         sm.scale.is_stable = True
         assert sm.update() == StationState.CHECKOUT.value
@@ -1602,11 +1613,26 @@ def test_physical_panel_two_workflows_and_session_summary():
         assert sm.current_inspection["workflow_mode"] == "AUTO"
         assert sm.current_inspection["committed"] is True
 
-        snap_auto = client.get("/api/station/state").json()
+        snap_auto = client.get("/api/station/state", headers=recv_hdr).json()
         assert snap_auto["leds"]["success"] is True
-        lcd_auto = client.get("/api/hardware/status").json()["lcd"]["details"]
+        lcd_auto = client.get("/api/hardware/status", headers=admin_hdr).json()["lcd"]["details"]
         assert "THIT LON" in lcd_auto["line1"]
-        assert "DA TICH XANH!" in lcd_auto["line2"]
+        assert "300.0g OK" in lcd_auto["line2"]
+
+        # Kiểm tra Bước 4 LCD ("DA TICH XANH!" / "NHAC HANG RA: 0g") ngay sau Bước 3
+        station_service.lcd.trigger_checked_flash(duration_s=1.5, delay_s=0.0)
+        sm.lcd.display_station_status(
+            StationState.CHECKOUT.value,
+            300.0,
+            food_name="Thịt lợn nạc",
+            quality_status="FRESH",
+            confidence=0.95,
+            session_active=True,
+            just_checked=False,
+        )
+        lcd_step4 = client.get("/api/hardware/status", headers=admin_hdr).json()["lcd"]["details"]
+        assert lcd_step4["line1"].startswith("DA TICH XANH!")
+        assert lcd_step4["line2"].startswith("NHAC HANG RA: 0g")
 
         ord_after_1 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         pork_done = next(i for i in ord_after_1["items"] if i["id"] == pork_item_id)
@@ -1620,11 +1646,12 @@ def test_physical_panel_two_workflows_and_session_summary():
         assert sm.state == StationState.IDLE
 
         # 5. Luồng 2 (MANUAL_TRIGGER via BTN 3 - GPIO 22): Đặt 200g Tomato chưa ổn định (is_stable=False), bấm BTN 3 -> quét & tích xanh ngay
-        client.post("/api/station/simulate/ai", json={"label": "Tomato", "quality": "FRESH"})
-        client.post("/api/station/simulate/weight", json={"weight_gram": 200.0})
+        client.post("/api/station/simulate/ai", headers=recv_hdr, json={"label": "Tomato", "quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 200.0})
         sm.scale.is_stable = False
         r_btn3 = client.post(
             "/api/station/simulate/button",
+            headers=recv_hdr,
             json={"button": "BTN3", "hold_seconds": 0.1},
         )
         assert r_btn3.status_code == 200, r_btn3.text
@@ -1641,18 +1668,23 @@ def test_physical_panel_two_workflows_and_session_summary():
         assert ord_after_2["status"] == "COMPLETED"
         log2_id = tomato_done["log_id"]
 
-        # Nhấn giữ BTN 2 >= 2.5s -> Tare nhanh về 0.0g & IDLE
+        # Nhấn giữ BTN 2 >= 2.5s -> Tare nhanh về 0.0g & IDLE + hiển thị "DA TRU BI (TARE)" trên LCD
         r_btn2_tare = client.post(
             "/api/station/simulate/button",
+            headers=recv_hdr,
             json={"button": "BTN_SESSION", "hold_seconds": 2.6},
         )
         assert r_btn2_tare.status_code == 200
         assert r_btn2_tare.json()["action"] == "tare"
         assert r_btn2_tare.json()["snapshot"]["state"] == StationState.IDLE.value
+        lcd_tare = client.get("/api/hardware/status", headers=admin_hdr).json()["lcd"]["details"]
+        assert lcd_tare["line1"].startswith("DA TRU BI (TARE)")
+        assert lcd_tare["line2"].startswith("MUC CAN: 0.0g")
 
         # 6. Nhấn BTN 2 lần nữa -> Kết thúc & Tổng kết phiên (tắt LED Status, LCD hiển thị TONG KET PHIEN)
         r_btn2_end = client.post(
             "/api/station/simulate/button",
+            headers=recv_hdr,
             json={"button": "BTN_SESSION", "hold_seconds": 0.1},
         )
         assert r_btn2_end.status_code == 200, r_btn2_end.text
@@ -1667,35 +1699,40 @@ def test_physical_panel_two_workflows_and_session_summary():
         assert end_body["snapshot"]["session_active"] is False
         assert end_body["snapshot"]["leds"]["status"] is False
 
-        lcd_sum1 = client.get("/api/hardware/status").json()["lcd"]["details"]
+        lcd_sum1 = client.get("/api/hardware/status", headers=admin_hdr).json()["lcd"]["details"]
         assert lcd_sum1["line1"].startswith("TONG KET PHIEN")
         assert "2 MON | 0.50kg" in lcd_sum1["line2"]
         p2_l1, p2_l2 = station_service.lcd.get_summary_lines(1)
         assert p2_l1.startswith("KCAL:")
         assert p2_l2.startswith("TIEN:")
 
-        # 7. Nhấn giữ BTN 1 (GPIO 27) >= 3.0s -> Hiển thị LCD tắt máy & bật SHUTDOWN_EVENT (giả lập an toàn trên Windows)
+        # 7. Nhấn giữ BTN 1 (GPIO 27) >= 3.0s -> Hiển thị LCD tắt máy, xóa trắng/tắt đèn nền LCD & bật SHUTDOWN_EVENT
         SHUTDOWN_EVENT.clear()
         r_btn1_pwr = client.post(
             "/api/station/simulate/button",
+            headers=admin_hdr,
             json={"button": "BTN1", "hold_seconds": 3.2},
         )
         assert r_btn1_pwr.status_code == 200
         assert r_btn1_pwr.json()["button"] == "BTN_POWER"
         assert r_btn1_pwr.json()["action"] == "shutdown"
         assert SHUTDOWN_EVENT.is_set() is True
-        assert client.get("/api/hardware/status").json()["lcd"]["details"]["line1"].startswith("DANG TAT MAY...")
+        lcd_off = client.get("/api/hardware/status", headers=admin_hdr).json()["lcd"]["details"]
+        assert lcd_off["backlight_enabled"] is False
+        assert lcd_off["line1"].strip() == ""
+        assert lcd_off["line2"].strip() == ""
+        assert any("DANG TAT MAY..." in h["line1"] for h in station_service.lcd._mock_lcd.history)
         SHUTDOWN_EVENT.clear()
 
         # Dọn dẹp
         if sm.session_active:
-            client.post("/api/station/session/end")
+            client.post("/api/station/session/end", headers=recv_hdr)
         client.delete(f"/api/kitchen/orders/{order_id}", headers=chef_hdr)
         client.delete(f"/api/kitchen/dishes/{dish_id}", headers=chef_hdr)
         if log1_id:
-            client.delete(f"/api/logs/{log1_id}", headers=admin_hdr)
+            client.delete(f"/api/logs/{log1_id}", headers=chef_hdr)
         if log2_id:
-            client.delete(f"/api/logs/{log2_id}", headers=admin_hdr)
+            client.delete(f"/api/logs/{log2_id}", headers=chef_hdr)
 
 
 def test_flow2_manual_trigger_auto_session_warning_and_empty_guard():
@@ -1742,28 +1779,29 @@ def test_flow2_manual_trigger_auto_session_warning_and_empty_guard():
 
         sm = station_service.state_machine
         assert sm is not None
-        client.post("/api/station/reset", json={"reset_order": False})
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
         if sm.session_active:
-            client.post("/api/station/session/end")
-        client.post("/api/station/active-order", json={"order_id": None})
+            client.post("/api/station/session/end", headers=recv_hdr)
+        client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": None})
 
         # 1. Cân 0.0g (< 5.0g) và nhấn BTN 3 -> cảnh báo trên UI & LCD, KHÔNG tự mở phiên
-        client.post("/api/station/simulate/weight", json={"weight_gram": 0.0})
-        r_empty = client.post("/api/station/inspect", json={"workflow_mode": "MANUAL_TRIGGER"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 0.0})
+        r_empty = client.post("/api/station/inspect", headers=recv_hdr, json={"workflow_mode": "MANUAL_TRIGGER"})
         assert r_empty.status_code == 200
         empty_body = r_empty.json()
         assert empty_body["ok"] is False
         assert "hãy đặt thực phẩm lên cân" in empty_body["warning"]
         assert empty_body["snapshot"]["session_active"] is False
         assert empty_body["snapshot"]["leds"]["alert"] is True
-        lcd_empty = client.get("/api/hardware/status").json()["lcd"]["details"]
+        lcd_empty = client.get("/api/hardware/status", headers=admin_hdr).json()["lcd"]["details"]
         assert lcd_empty["line1"].startswith("DAT HANG LEN CAN")
 
         # 2. Chưa bấm BTN 2 (session_active == False, active_order_id == None): đặt 300g Pork và nhấn BTN 3 (GPIO 22)
-        client.post("/api/station/simulate/ai", json={"label": "Pork", "quality": "FRESH"})
-        client.post("/api/station/simulate/weight", json={"weight_gram": 300.0})
+        client.post("/api/station/simulate/ai", headers=recv_hdr, json={"label": "Pork", "quality": "FRESH"})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 300.0})
         r_btn3 = client.post(
             "/api/station/simulate/button",
+            headers=recv_hdr,
             json={"button": "BTN_INSPECT", "hold_seconds": 0.1},
         )
         assert r_btn3.status_code == 200, r_btn3.text
@@ -1786,9 +1824,10 @@ def test_flow2_manual_trigger_auto_session_warning_and_empty_guard():
         assert sm.state == StationState.IDLE
 
         # 3. Đặt 200g Tomato với quality WARNING -> gọi POST /api/station/inspect (MANUAL_TRIGGER) tự tích xanh luôn & khóa không cộng đúp
-        client.post("/api/station/simulate/weight", json={"weight_gram": 200.0})
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 200.0})
         r_warn_m = client.post(
             "/api/station/inspect",
+            headers=recv_hdr,
             json={"override_label": "Tomato", "override_quality": "WARNING", "workflow_mode": "MANUAL_TRIGGER"},
         )
         assert r_warn_m.status_code == 200
@@ -1799,6 +1838,7 @@ def test_flow2_manual_trigger_auto_session_warning_and_empty_guard():
         # Bấm lại MANUAL_TRIGGER khi chưa nhấc vật -> không cộng đúp thành 400g
         client.post(
             "/api/station/inspect",
+            headers=recv_hdr,
             json={"override_label": "Tomato", "override_quality": "WARNING", "workflow_mode": "MANUAL_TRIGGER"},
         )
 
@@ -1810,10 +1850,193 @@ def test_flow2_manual_trigger_auto_session_warning_and_empty_guard():
         log2_id = tomato_done["log_id"]
 
         # Kết thúc phiên & dọn dẹp
-        client.post("/api/station/session/end")
+        client.post("/api/station/session/end", headers=recv_hdr)
         client.delete(f"/api/kitchen/orders/{order_id}", headers=chef_hdr)
         client.delete(f"/api/kitchen/dishes/{dish_id}", headers=chef_hdr)
         if log1_id:
-            client.delete(f"/api/logs/{log1_id}", headers=admin_hdr)
+            client.delete(f"/api/logs/{log1_id}", headers=chef_hdr)
         if log2_id:
-            client.delete(f"/api/logs/{log2_id}", headers=admin_hdr)
+            client.delete(f"/api/logs/{log2_id}", headers=chef_hdr)
+
+
+def test_segregation_of_duties_and_flow_lock_and_lcd_shutdown():
+    """Kiểm tra khóa xung đột Luồng 1 & Luồng 2, lcd.shutdown_display() và ma trận phân quyền 3 vai trò."""
+    import threading
+    from backend.core.constants import StationState
+    from backend.core.state_machine import NutritionStationStateMachine
+    from hardware.lcd_display import LCDDisplayManager
+
+    # 1. Khóa điều phối _inspection_lock & _manual_override_active ngăn Luồng 1 chạy trùng Luồng 2
+    class _LockScale:
+        current_weight = 250.0
+        is_stable = True
+        scale_online = True
+        calibrated = True
+        station_state = "IDLE"
+
+        def read_filtered_weight(self):
+            return self.current_weight
+
+        def set_simulated_weight(self, val):
+            self.current_weight = val
+
+    class _CountingDet:
+        def __init__(self):
+            self.calls = 0
+
+        def predict(self, frame, w=0.0, expected_classes=None):
+            self.calls += 1
+            return {"detected_class": "Pork", "confidence": 0.91, "detections": []}
+
+    class _DummyCam:
+        def get_frame(self):
+            return None
+
+        def set_overlay_detections(self, _):
+            pass
+
+    det_cnt = _CountingDet()
+    l_scale = _LockScale()
+    l_lcd = LCDDisplayManager()
+    sm_lock = NutritionStationStateMachine(
+        scale=l_scale,
+        camera=_DummyCam(),
+        detector=det_cnt,
+        lcd=l_lcd,
+        session_active=True,
+    )
+    assert isinstance(sm_lock._inspection_lock, type(threading.Lock()))
+
+    # Luồng 2 chạy trước -> đặt _manual_override_active=True -> Luồng 1 (update) không chạy thêm lần 2
+    res_m = sm_lock.run_inspection(weight_gram=250.0, override_label="Pork", workflow_mode="MANUAL_TRIGGER")
+    assert res_m["workflow_mode"] == "MANUAL_TRIGGER"
+    assert sm_lock._manual_override_active is True
+    calls_after_manual = det_cnt.calls
+    sm_lock.update()
+    assert det_cnt.calls == calls_after_manual
+
+    # Nếu giả lập đặt vật mới -> vào STABILIZING nhưng _manual_override_active=True cũng chặn AUTO cho tới khi về IDLE
+    sm_lock.state = StationState.STABILIZING
+    sm_lock.update()
+    assert sm_lock.state == StationState.STABILIZING
+    assert det_cnt.calls == calls_after_manual
+
+    # Nhấc vật về IDLE (3 mẫu < 8.0g) -> giải phóng _manual_override_active
+    l_scale.current_weight = 0.0
+    for _ in range(3):
+        sm_lock.update()
+    assert sm_lock.state == StationState.IDLE
+    assert sm_lock._manual_override_active is False
+
+    # 2. Kiểm tra Bước 2 [LUONG 2] & lcd.shutdown_display() xóa trắng 2 dòng + tắt đèn nền
+    l_lcd.display_station_status("INSPECTING", 250.0, session_active=True, workflow_mode="MANUAL_TRIGGER")
+    st_insp2 = l_lcd.get_status()["details"]
+    assert st_insp2["line1"].startswith("AI DANG QUET...")
+    assert "[LUONG 2]" in st_insp2["line2"]
+    assert st_insp2["backlight_enabled"] is True
+
+    l_lcd.shutdown_display()
+    st_off = l_lcd.get_status()["details"]
+    assert st_off["backlight_enabled"] is False
+    assert st_off["line1"] == " " * 16
+    assert st_off["line2"] == " " * 16
+
+    # 3. Ma trận phân quyền chặt chẽ 3 vai trò (Segregation of Duties)
+    with TestClient(app) as client:
+        admin_hdr = _login(client, "admin", "admin123")
+        chef_hdr = _login(client, "chef", "chef123")
+        recv_hdr = _login(client, "receiver", "receiver123")
+
+        # Tạo 1 món & phiếu hợp lệ bằng CHEF để test chéo quyền
+        d = client.post(
+            "/api/kitchen/dishes",
+            headers=chef_hdr,
+            json={
+                "name_vi": "Món test phân quyền RBAC",
+                "category": "Món mặn chính",
+                "ingredients": [{"class_name": "Pork", "grams_per_serving": 200.0}],
+            },
+        ).json()
+        o = client.post(
+            "/api/kitchen/orders",
+            headers=chef_hdr,
+            json={
+                "title": "Phiếu test RBAC",
+                "meal_date": "2026-12-02",
+                "meal_shift": "Bữa trưa",
+                "servings": 1,
+                "dish_ids": [d["id"]],
+            },
+        ).json()
+        oid = o["id"]
+        item_id = o["items"][0]["id"]
+        foods = client.get("/api/foods").json()
+        fid = foods[0]["id"]
+
+        # A. ADMIN: chỉ được User & Hardware/Calibration/Tare; bị 403 toàn bộ nghiệp vụ Bếp/Cân/Báo cáo
+        assert client.get("/api/users", headers=admin_hdr).status_code == 200
+        assert client.get("/api/hardware/status", headers=admin_hdr).status_code == 200
+        assert client.post("/api/station/calibrate", headers=admin_hdr).status_code == 200
+        assert client.post("/api/station/tare", headers=admin_hdr).status_code == 200
+        for method, path, body in (
+            ("POST", "/api/station/inspect", {}),
+            ("POST", "/api/station/commit", {}),
+            ("POST", "/api/station/reject", {"reason": "Hỏng"}),
+            ("POST", "/api/station/session/start", {}),
+            ("POST", "/api/station/session/toggle", {}),
+            ("POST", "/api/kitchen/dishes", {"name_vi": "X", "ingredients": [{"class_name": "Pork", "grams_per_serving": 100}]}),
+            ("POST", "/api/kitchen/orders", {"title": "X", "meal_date": "2026-12-02", "servings": 1, "dish_ids": [d["id"]]}),
+            ("GET", "/api/kitchen/orders", None),
+            ("PUT", f"/api/foods/{fid}", {"energy_kcal": 100}),
+            ("GET", "/api/logs", None),
+            ("GET", "/api/reports/export.xlsx", None),
+        ):
+            r = client.request(method, path, headers=admin_hdr, json=body)
+            assert r.status_code == 403, f"ADMIN đáng lẽ bị 403 ở {method} {path}, nhận {r.status_code}"
+
+        # B. CHEF: chỉ được Bếp/Thực đơn/Báo cáo; bị 403 Tài khoản, Phần cứng và Trạm cân
+        assert client.get("/api/kitchen/orders", headers=chef_hdr).status_code == 200
+        assert client.get("/api/logs", headers=chef_hdr).status_code == 200
+        assert client.get("/api/analytics", headers=chef_hdr).status_code == 200
+        assert client.get("/api/reports/export.xlsx", headers=chef_hdr).status_code == 200
+        for method, path, body in (
+            ("GET", "/api/users", None),
+            ("GET", "/api/hardware/status", None),
+            ("POST", "/api/hardware/calibrate/tare", None),
+            ("POST", "/api/station/inspect", {}),
+            ("POST", "/api/station/commit", {}),
+            ("POST", "/api/station/reject", {"reason": "Hỏng"}),
+            ("POST", "/api/station/session/start", {}),
+            ("POST", "/api/station/tare", None),
+            ("POST", f"/api/kitchen/orders/{oid}/check-item", {"item_id": item_id}),
+        ):
+            r = client.request(method, path, headers=chef_hdr, json=body)
+            assert r.status_code == 403, f"CHEF đáng lẽ bị 403 ở {method} {path}, nhận {r.status_code}"
+
+        # C. RECEIVER: chỉ được Trạm cân & xem phiếu; bị 403 Tài khoản, Phần cứng/Calib, Tạo/Reset/Xóa phiếu, Sửa giá & Báo cáo
+        assert client.get("/api/station/state", headers=recv_hdr).status_code == 200
+        assert client.post("/api/station/tare", headers=recv_hdr).status_code == 200
+        assert client.post("/api/station/session/start", headers=recv_hdr, json={"order_id": oid}).status_code == 200
+        assert client.post("/api/station/session/end", headers=recv_hdr).status_code == 200
+        assert client.get("/api/kitchen/orders", headers=recv_hdr).status_code == 200
+        for method, path, body in (
+            ("GET", "/api/users", None),
+            ("GET", "/api/hardware/status", None),
+            ("POST", "/api/hardware/calibrate/tare", None),
+            ("POST", "/api/station/calibrate", None),
+            ("POST", "/api/kitchen/dishes", {"name_vi": "X", "ingredients": [{"class_name": "Pork", "grams_per_serving": 100}]}),
+            ("POST", "/api/kitchen/orders", {"title": "X", "meal_date": "2026-12-02", "servings": 1, "dish_ids": [d["id"]]}),
+            ("POST", f"/api/kitchen/orders/{oid}/reset", None),
+            ("POST", f"/api/kitchen/orders/{oid}/add-extra-item", {"class_name": "Pork", "required_gram": 100}),
+            ("DELETE", f"/api/kitchen/orders/{oid}", None),
+            ("PUT", f"/api/foods/{fid}", {"unit_price_vnd_per_kg": 50000}),
+            ("GET", "/api/logs", None),
+            ("GET", "/api/analytics", None),
+            ("GET", "/api/reports/export.xlsx", None),
+        ):
+            r = client.request(method, path, headers=recv_hdr, json=body)
+            assert r.status_code == 403, f"RECEIVER đáng lẽ bị 403 ở {method} {path}, nhận {r.status_code}"
+
+        # Dọn dẹp
+        client.delete(f"/api/kitchen/orders/{oid}", headers=chef_hdr)
+        client.delete(f"/api/kitchen/dishes/{d['id']}", headers=chef_hdr)

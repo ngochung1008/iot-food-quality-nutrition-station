@@ -192,6 +192,8 @@ class StationService:
             self._worker_thread.join(timeout=1.5)
         if self.gpio_panel:
             self.gpio_panel.cleanup()
+        if self.lcd and hasattr(self.lcd, "shutdown_display"):
+            self.lcd.shutdown_display()
         if self.camera:
             self.camera.stop()
         if self.scale:

@@ -28,27 +28,28 @@ function showToast(message, type = "info") {
 
 const ROLE_TABS = {
   ADMIN: [
-    { key: "station", label: "Trạm Cân & Kiểm Định" },
-    { key: "chef", label: "Thực Đơn & Phiếu Nguyên Liệu" },
-    { key: "reports", label: "Báo Cáo & Dữ Liệu" },
     { key: "diagnostics", label: "Phần Cứng & Hiệu Chuẩn" },
     { key: "users", label: "Quản Lý Tài Khoản" },
   ],
   CHEF: [
     { key: "chef", label: "Thực Đơn & Phiếu Nguyên Liệu" },
-    { key: "station", label: "Giám Sát Trạm Cân" },
-    { key: "reports", label: "Lịch Sử & Báo Cáo" },
+    { key: "reports", label: "Báo Cáo & Dữ Liệu" },
   ],
   RECEIVER: [
     { key: "station", label: "Trạm Cân & Kiểm Định" },
-    { key: "reports", label: "Lịch Sử Nhập Kho" },
   ],
 };
 
 const ROLE_LABEL = {
-  ADMIN: "Quản trị viên",
-  CHEF: "Đầu bếp trưởng",
-  RECEIVER: "Nhân viên tiếp nhận",
+  ADMIN: "Quản trị Hệ thống & Phần cứng",
+  CHEF: "Đầu bếp trưởng & Kế toán Kho",
+  RECEIVER: "Thủ kho & Kiểm định Quầy",
+};
+
+const ROLE_BADGE_CLASS = {
+  ADMIN: "badge-info",
+  CHEF: "badge-success",
+  RECEIVER: "badge-warning",
 };
 
 const pages = {
@@ -128,7 +129,7 @@ async function enterAuthenticatedShell() {
           <span class="dot dot-warn"></span> Đang kết nối WS
         </span>
         <span id="mode-pill" class="badge badge-neutral">MODE: —</span>
-        <span class="badge badge-success">${currentUser.full_name} (${ROLE_LABEL[currentUser.role] || currentUser.role})</span>
+        <span class="badge ${ROLE_BADGE_CLASS[currentUser.role] || "badge-success"}">${currentUser.full_name} — ${ROLE_LABEL[currentUser.role] || currentUser.role}</span>
         <button id="btn-logout" class="btn btn-sm btn-outline" type="button">Đăng xuất</button>
       </div>
     </header>
@@ -150,16 +151,26 @@ async function enterAuthenticatedShell() {
   });
 
   let foodsList = [];
+  const canUseStation = currentUser.role === "ADMIN" || currentUser.role === "RECEIVER";
   try {
-    const [snap, foods] = await Promise.all([apiClient.getState(), apiClient.getFoods()]);
-    latestSnapshot = snap;
-    foodsList = foods;
+    if (canUseStation) {
+      const [snap, foods] = await Promise.all([apiClient.getState(), apiClient.getFoods()]);
+      latestSnapshot = snap;
+      foodsList = foods;
+    } else {
+      const [healthRes, foods] = await Promise.all([fetch("/health").then((r) => r.json()), apiClient.getFoods()]);
+      latestSnapshot = {
+        mock_hardware: Boolean(healthRes?.mock_hardware),
+        station_id: healthRes?.station_id || "STATION-KITCHEN-01",
+      };
+      foodsList = foods;
+    }
     updateTopBadges(latestSnapshot);
   } catch (e) {
     showToast(`Cảnh báo kết nối trạm: ${e.message}`, "error");
   }
 
-  mountMockDrawer(mockDrawerRoot, Boolean(latestSnapshot?.mock_hardware), foodsList, showToast);
+  mountMockDrawer(mockDrawerRoot, canUseStation && Boolean(latestSnapshot?.mock_hardware), foodsList, showToast);
   updateMockLedPanel(latestSnapshot);
 
   await switchPage(tabs[0].key);

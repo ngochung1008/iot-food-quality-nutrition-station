@@ -12,8 +12,8 @@ export class HistoryReportsPage {
 
   async mount(rootEl) {
     const { user } = getAuthSession();
-    const canEdit = user && (user.role === "ADMIN" || user.role === "CHEF");
-    const isAdmin = user && user.role === "ADMIN";
+    const canEdit = Boolean(user && user.role === "CHEF");
+    const canDeleteLog = Boolean(user && user.role === "CHEF");
 
     rootEl.innerHTML = `
       <div style="display:flex; flex-direction:column; gap:18px;">
@@ -71,7 +71,7 @@ export class HistoryReportsPage {
                   <th>Kcal</th>
                   <th>Protein / Lipid / Carb</th>
                   <th>Người xác nhận</th>
-                  ${isAdmin ? "<th>Thao tác</th>" : ""}
+                  ${canDeleteLog ? "<th>Thao tác</th>" : ""}
                 </tr>
               </thead>
               <tbody id="hr-logs-tbody">
@@ -245,7 +245,7 @@ export class HistoryReportsPage {
     const tbody = document.getElementById("hr-logs-tbody");
     if (!tbody) return;
     const { user } = getAuthSession();
-    const isAdmin = user && user.role === "ADMIN";
+    const canDeleteLog = Boolean(user && user.role === "CHEF");
     const { df, dt, q } = this._buildQuery();
 
     try {
@@ -275,7 +275,7 @@ export class HistoryReportsPage {
               <td class="tabular-nums"><strong>${Number(r.energy_kcal).toFixed(1)}</strong> kcal</td>
               <td class="tabular-nums">${r.protein_g}g / ${r.fat_g}g / ${r.carbohydrate_g}g</td>
               <td>${r.confirmed_by || "—"}</td>
-              ${isAdmin ? `<td><button class="btn btn-sm btn-outline btn-del-log" data-id="${r.id}">Xóa</button></td>` : ""}
+              ${canDeleteLog ? `<td><button class="btn btn-sm btn-outline btn-del-log" data-id="${r.id}">Xóa</button></td>` : ""}
             </tr>
           `;
         })

@@ -103,8 +103,7 @@ export class LiveStationPage {
                 <button id="btn-reload-orders" class="btn btn-sm btn-outline" style="flex-shrink:0;" type="button">Tải lại</button>
               </div>
               <div class="order-actions-row">
-                <button id="btn-header-reset-order" class="btn btn-sm btn-outline" type="button">Reset phiếu</button>
-                <button id="btn-toggle-add-item" class="btn btn-sm btn-green" type="button">+ Thêm món vào phiếu</button>
+                <button id="btn-reload-orders-2" class="btn btn-sm btn-outline" type="button">Đồng bộ phiếu</button>
               </div>
             </div>
 
@@ -293,9 +292,6 @@ export class LiveStationPage {
             <button id="btn-next-order" class="btn btn-sm btn-green" type="button" ${nextOrder ? "" : "disabled"}>
               ${nextOrder ? "Chuyển sang phiếu tiếp theo" : "Không còn phiếu chờ"}
             </button>
-            <button id="btn-demo-reset-order" class="btn btn-sm btn-outline" type="button">
-              Reset phiếu này để demo lại
-            </button>
           </div>
         </div>`;
 
@@ -362,10 +358,7 @@ export class LiveStationPage {
                 : ""
             }
             <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:12px;">
-              <button id="btn-add-extra-item" class="btn btn-sm btn-green" type="button" ${isRejected ? "disabled" : ""}>
-                + Bổ sung vào phiếu &amp; Tích xanh
-              </button>
-              <button id="btn-commit-extra-loose" class="btn btn-sm ${isRejected ? "btn-danger" : "btn-outline"}" type="button">
+              <button id="btn-commit-extra-loose" class="btn btn-sm ${isRejected ? "btn-danger" : "btn-green"}" type="button">
                 ${isRejected ? "Ghi nhận từ chối (Không nhập kho)" : "Lưu nhập lẻ ngoài phiếu"}
               </button>
             </div>
@@ -646,6 +639,7 @@ export class LiveStationPage {
     });
 
     document.getElementById("btn-reload-orders")?.addEventListener("click", () => this.reloadOrders());
+    document.getElementById("btn-reload-orders-2")?.addEventListener("click", () => this.reloadOrders());
 
     document.getElementById("btn-header-reset-order")?.addEventListener("click", async () => {
       if (!this.activeOrderId) {
@@ -756,20 +750,6 @@ export class LiveStationPage {
           this.update(res.snapshot, true);
         }
         this.toast("Đã reset phiên trạm cân về trạng thái sẵn sàng (IDLE).", "info");
-
-        const order = this.orders.find((o) => o.id === this.activeOrderId);
-        const promptBox = document.getElementById("wg-reset-order-prompt");
-        const promptMsg = document.getElementById("wg-reset-order-msg");
-        if (promptBox) {
-          if (order && order.progress?.completed > 0) {
-            if (promptMsg) {
-              promptMsg.textContent = `Phiếu "${order.title}" đang có ${order.progress.completed}/${order.progress.total} món tích xanh. Reset lại phiếu này để demo lặp lại?`;
-            }
-            promptBox.style.display = "block";
-          } else {
-            promptBox.style.display = "none";
-          }
-        }
       } catch (e) {
         this.toast(`Lỗi Reset phiên: ${e.message}`, "error");
       }

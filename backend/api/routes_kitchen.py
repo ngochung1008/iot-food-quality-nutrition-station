@@ -5,12 +5,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from backend.core.security import (
-    ROLE_ADMIN,
-    ROLE_CHEF,
-    ROLE_RECEIVER,
+from backend.api.deps import (
     get_current_user,
-    require_roles,
+    require_chef,
+    require_kitchen_reader,
+    require_receiver,
 )
 from backend.database.crud import (
     create_dish,
@@ -64,15 +63,15 @@ class AddExtraOrderItemRequest(BaseModel):
     note: str = "Bổ sung phát sinh tại trạm"
 
 
-@router.get("/dishes", dependencies=[Depends(get_current_user)])
+@router.get("/dishes", dependencies=[Depends(require_kitchen_reader)])
 def get_dishes(search: str | None = Query(default=None), category: str | None = Query(default=None)):
-    """Danh sách món ăn chuẩn kèm định lượng nguyên liệu thuộc 64 lớp YOLO26n."""
+    """Danh sách món ăn chuẩn kèm định lượng nguyên liệu thuộc 64 lớp YOLO26n (CHEF & RECEIVER)."""
     return list_dishes(search=search, category=category)
 
 
-@router.post("/dishes", dependencies=[Depends(require_roles(ROLE_ADMIN, ROLE_CHEF))])
+@router.post("/dishes", dependencies=[Depends(require_chef)])
 def add_dish(body: CreateDishRequest, user: dict = Depends(get_current_user)):
-    """Đầu bếp tạo món ăn mới chỉ từ 64 nguyên liệu chuẩn trong dataset."""
+    """Đầu bếp tạo món ăn mới chỉ từ 64 nguyên liệu chuẩn trong dataset (Chỉ CHEF)."""
     try:
         return create_dish(
             name_vi=body.name_vi,
@@ -85,32 +84,32 @@ def add_dish(body: CreateDishRequest, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.delete("/dishes/{dish_id}", dependencies=[Depends(require_roles(ROLE_ADMIN, ROLE_CHEF))])
+@router.delete("/dishes/{dish_id}", dependencies=[Depends(require_chef)])
 def remove_dish(dish_id: int):
-    """Ẩn món ăn khỏi thực đơn."""
+    """Ẩn món ăn khỏi thực đơn (Chỉ CHEF)."""
     if not delete_dish(dish_id):
         raise HTTPException(status_code=404, detail="Không tìm thấy món ăn.")
     return {"ok": True}
 
 
-@router.get("/orders", dependencies=[Depends(get_current_user)])
+@router.get("/orders", dependencies=[Depends(require_kitchen_reader)])
 def get_orders(status: str | None = Query(default=None), limit: int = Query(default=50, ge=1, le=200)):
-    """Lấy danh sách Phiếu Yêu Cầu Nguyên Liệu."""
+    """Lấy danh sách Phiếu Yêu Cầu Nguyên Liệu (CHEF lập phiếu & RECEIVER xem tiếp nhận)."""
     return list_procurement_orders(status=status, limit=limit)
 
 
-@router.get("/orders/{order_id}", dependencies=[Depends(get_current_user)])
+@router.get("/orders/{order_id}", dependencies=[Depends(require_kitchen_reader)])
 def get_order_detail(order_id: str):
-    """Xem chi tiết một Phiếu Yêu Cầu Nguyên Liệu."""
+    """Xem chi tiết một Phiếu Yêu Cầu Nguyên Liệu (CHEF & RECEIVER)."""
     order = get_procurement_order(order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu yêu cầu.")
     return order
 
 
-@router.post("/orders", dependencies=[Depends(require_roles(ROLE_ADMIN, ROLE_CHEF))])
+@router.post("/orders", dependencies=[Depends(require_chef)])
 def create_order(body: CreateOrderRequest, user: dict = Depends(get_current_user)):
-    """Đầu bếp lập thực đơn + số suất ăn -> Tính tổng Calo & sinh Phiếu Yêu Cầu Nguyên Liệu xuống trạm cân."""
+    """Đầu bếp lập thực đơn + số suất ăn -> Sinh Phiếu Yêu Cầu Nguyên Liệu (Chỉ CHEF)."""
     try:
         order = create_procurement_order(
             title=body.title,
@@ -129,9 +128,9 @@ def create_order(body: CreateOrderRequest, user: dict = Depends(get_current_user
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.delete("/orders/{order_id}", dependencies=[Depends(require_roles(ROLE_ADMIN, ROLE_CHEF))])
+@router.delete("/orders/{order_id}", dependencies=[Depends(require_chef)])
 def remove_order(order_id: str):
-    """Xóa Phiếu Yêu Cầu Nguyên Liệu (chỉ ADMIN/CHEF) và gỡ active_order_id nếu đang chọn phiếu này."""
+    """Xóa Phiếu Yêu Cầu Nguyên Liệu (Chỉ CHEF) và gỡ active_order_id nếu đang chọn phiếu này."""
     if not delete_procurement_order(order_id):
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu yêu cầu.")
     if station_service.state_machine and station_service.state_machine.active_order_id == order_id:
@@ -141,13 +140,13 @@ def remove_order(order_id: str):
     return {"ok": True, "deleted_id": order_id}
 
 
-@router.post("/orders/{order_id}/check-item", dependencies=[Depends(require_roles(ROLE_ADMIN, ROLE_CHEF, ROLE_RECEIVER))])
+@router.post("/orders/{order_id}/check-item", dependencies=[Depends(require_receiver)])
 def check_and_complete_order_item(
     order_id: str,
     body: CheckOrderItemRequest,
     user: dict = Depends(get_current_user),
 ):
-    """Đối chiếu kết quả cân & AI hiện tại với dòng nguyên liệu -> Tích xanh & lưu bản ghi vào CSDL."""
+    """Đối chiếu kết quả cân & AI hiện tại với dòng nguyên liệu -> Tích xanh & lưu CSDL (Chỉ RECEIVER)."""
     try:
         return station_service.commit_current_inspection(
             override_class=body.override_class,
@@ -161,9 +160,9 @@ def check_and_complete_order_item(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/orders/{order_id}/reset", dependencies=[Depends(require_roles(ROLE_ADMIN, ROLE_CHEF))])
+@router.post("/orders/{order_id}/reset", dependencies=[Depends(require_chef)])
 def reset_order_checklist(order_id: str):
-    """Đặt lại toàn bộ tích xanh của phiếu về PENDING để demo lặp lại (Chỉ ADMIN/CHEF)."""
+    """Đặt lại toàn bộ tích xanh của phiếu về PENDING (Chỉ CHEF)."""
     updated = reset_procurement_order(order_id)
     if not updated:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu yêu cầu.")
@@ -172,13 +171,13 @@ def reset_order_checklist(order_id: str):
     return {"ok": True, "order": updated, "snapshot": snap}
 
 
-@router.post("/orders/{order_id}/add-extra-item", dependencies=[Depends(require_roles(ROLE_ADMIN, ROLE_CHEF))])
+@router.post("/orders/{order_id}/add-extra-item", dependencies=[Depends(require_chef)])
 def add_extra_order_item(
     order_id: str,
     body: AddExtraOrderItemRequest,
     user: dict = Depends(get_current_user),
 ):
-    """Bổ sung nguyên liệu phát sinh ngoài phiếu hoặc thêm nguyên liệu thủ công vào phiếu (Chỉ ADMIN/CHEF)."""
+    """Bổ sung nguyên liệu vào phiếu (Chỉ CHEF)."""
     try:
         return station_service.add_extra_item_to_order(
             order_id=order_id,

@@ -291,22 +291,27 @@ class GPIOPanelManager:
         return None
 
     def execute_safe_shutdown(self) -> dict[str, Any]:
-        """Hiển thị thông báo tắt máy lên LCD, kích hoạt SHUTDOWN_EVENT và gọi shutdown nếu là Pi thật."""
+        """Hiển thị thông báo tắt máy, xóa trắng/tắt đèn nền LCD, tắt LED, đặt SHUTDOWN_EVENT và tắt Pi."""
         lcd = self._lcd
         if lcd is not None:
             try:
                 lcd.write_lines("DANG TAT MAY...", "NGAT NGUON AN TO")
+                if not self.mock_mode:
+                    time.sleep(1.0)
+                if hasattr(lcd, "shutdown_display"):
+                    lcd.shutdown_display()
             except Exception:
                 pass
+        self.stop()
         SHUTDOWN_EVENT.set()
         if not self.mock_mode:
-            logger.warning("[GPIO] Nhấn giữ nút nguồn >= 3.0s -> Thực thi sudo shutdown -h now!")
+            logger.warning("[GPIO] Nhấn giữ BTN 1 >= 3.0s -> Thực thi tắt máy an toàn không chờ mật khẩu sudo!")
             try:
-                os.system("sudo shutdown -h now")
+                os.system("sudo -n shutdown -h now || sudo -n systemctl poweroff || systemctl poweroff")
             except Exception as exc:
                 logger.error(f"[GPIO] Lỗi gọi lệnh shutdown: {exc}")
         else:
-            logger.info("[GPIO] [MOCK] Kích hoạt SHUTDOWN_EVENT (bỏ qua os.system shutdown trên Windows/Test).")
+            logger.info("[GPIO] [MOCK] Đã tắt đèn nền LCD/LED giả lập & kích hoạt SHUTDOWN_EVENT.")
         return {"ok": True, "shutdown_triggered": True, "mock_mode": self.mock_mode}
 
     def process_pin_sample(self, btn_name: str, is_pressed_low: bool, now: float | None = None) -> str | None:

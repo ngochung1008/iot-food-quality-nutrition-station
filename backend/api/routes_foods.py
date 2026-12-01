@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from backend.core.security import ROLE_ADMIN, ROLE_CHEF, require_roles, verify_admin_pin
+from backend.api.deps import require_chef
 from backend.database.crud import list_foods, update_food_nutrition
 from backend.services.nutrition_service import calculate_nutrition
 
@@ -47,9 +47,9 @@ def preview_nutrition_calculation(
     return calculate_nutrition(class_name, weight_gram, use_edible_portion=use_edible_portion)
 
 
-@router.put("/{food_id}", dependencies=[Depends(require_roles(ROLE_ADMIN, ROLE_CHEF)), Depends(verify_admin_pin)])
+@router.put("/{food_id}", dependencies=[Depends(require_chef)])
 def update_food(food_id: int, body: FoodUpdateRequest):
-    """Cập nhật thông số dinh dưỡng của một loại thực phẩm."""
+    """Cập nhật thông số dinh dưỡng & đơn giá của một loại thực phẩm (Chỉ CHEF)."""
     fields = {k: v for k, v in body.model_dump().items() if v is not None}
     updated = update_food_nutrition(food_id, fields)
     if not updated:

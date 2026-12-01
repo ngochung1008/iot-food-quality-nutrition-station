@@ -43,11 +43,13 @@ class NutritionStationStateMachine:
         self.on_event = on_event or (lambda *_: None)
 
         self._lock = threading.RLock()
+        self._inspection_lock = threading.Lock()
         self.state: StationState = StationState.IDLE
         self.auto_commit: bool = False
         self.session_active: bool = bool(session_active)
         self.free_mode: bool = False
         self.workflow_mode: str = "AUTO"
+        self._manual_override_active: bool = False
         self.active_order_id: str | None = None
         self.current_inspection: dict[str, Any] | None = None
         self.last_committed_receipt: dict[str, Any] | None = None
@@ -377,6 +379,7 @@ class NutritionStationStateMachine:
             self._active_batch_class = None
             self._active_batch_weight_g = 0.0
             self._below_idle_count = 0
+            self._manual_override_active = False
             self._current_session_entry_key = None
             self._manual_grace_until = 0.0
             self._last_lcd_state = None
@@ -406,8 +409,13 @@ class NutritionStationStateMachine:
                     self.record_session_entry(self.current_inspection)
 
     def reset_after_tare(self) -> dict[str, Any]:
-        """Đưa ngay State Machine về IDLE sau khi người dùng bấm Tare / Về 0g."""
-        return self.reset_session()
+        """Đưa ngay State Machine về IDLE sau khi người dùng bấm Tare / Về 0g và hiển thị lên LCD."""
+        snap = self.reset_session()
+        if self.lcd:
+            self.lcd.write_lines("DA TRU BI (TARE)", "MUC CAN: 0.0g")
+            with self._lock:
+                self._lcd_hold_until = time.time() + 1.5
+        return snap
 
     def _clear_to_idle_locked(self) -> None:
         """Reset sạch phiên cân & xóa bounding box khi đĩa cân trống (< idle_weight_g)."""
@@ -421,6 +429,7 @@ class NutritionStationStateMachine:
         self._active_batch_class = None
         self._active_batch_weight_g = 0.0
         self._below_idle_count = 0
+        self._manual_override_active = False
         self._current_session_entry_key = None
         self._manual_grace_until = 0.0
         if self.camera:
@@ -467,7 +476,7 @@ class NutritionStationStateMachine:
                         logger.info("[STATE] Cân trống (3 mẫu < 8.0g) -> IDLE (đã xóa kết quả AI & bbox)")
                 else:
                     self._below_idle_count = 0
-                    if active_for_auto and self.scale.is_stable:
+                    if active_for_auto and not self._manual_override_active and not self._current_load_committed and self.scale.is_stable:
                         self.workflow_mode = "AUTO"
                         self.state = StationState.INSPECTING
                         need_inspect = True
@@ -497,6 +506,7 @@ class NutritionStationStateMachine:
                         )
                         self.current_inspection = None
                         self._session_committed = False
+                        self._manual_override_active = False
                         self.state = StationState.STABILIZING
                         if hasattr(self.scale, "reset_stability"):
                             self.scale.reset_stability()
@@ -507,24 +517,36 @@ class NutritionStationStateMachine:
             self._sync_gpio_context_locked()
 
         if need_inspect:
-            if self.lcd:
-                self.lcd.display_station_status(
-                    StationState.INSPECTING.value,
-                    w,
-                    session_active=bool(self.session_active or self.free_mode),
-                    order_progress=self._order_progress_label,
-                )
-            self._emit("state_change", self.snapshot())
-            try:
-                self.run_inspection(weight_gram=w, workflow_mode="AUTO")
-            except Exception as exc:
-                logger.exception(f"[STATE] Lỗi run_inspection tự động: {exc}")
-                with self._lock:
-                    if self.scale.read_filtered_weight() < settings.idle_weight_g:
-                        self._clear_to_idle_locked()
-                    else:
-                        self.state = StationState.CHECKOUT
-                self._emit("state_change", self.snapshot())
+            acquired = self._inspection_lock.acquire(blocking=False)
+            if not acquired:
+                logger.info("[STATE] Bỏ qua Luồng 1 AUTO vì Luồng 2 (_inspection_lock) đang chạy.")
+                need_inspect = False
+            else:
+                try:
+                    with self._lock:
+                        if self._manual_override_active or self._current_load_committed:
+                            need_inspect = False
+                    if need_inspect:
+                        if self.lcd:
+                            self.lcd.display_station_status(
+                                StationState.INSPECTING.value,
+                                w,
+                                session_active=bool(self.session_active or self.free_mode),
+                                order_progress=self._order_progress_label,
+                                workflow_mode="AUTO",
+                            )
+                        self._emit("state_change", self.snapshot())
+                        self._execute_inspection_unlocked(weight_gram=w, workflow_mode="AUTO")
+                except Exception as exc:
+                    logger.exception(f"[STATE] Lỗi run_inspection tự động: {exc}")
+                    with self._lock:
+                        if self.scale.read_filtered_weight() < settings.idle_weight_g:
+                            self._clear_to_idle_locked()
+                        else:
+                            self.state = StationState.CHECKOUT
+                    self._emit("state_change", self.snapshot())
+                finally:
+                    self._inspection_lock.release()
 
         # Cập nhật LCD 16x2 real-time (ưu tiên chu trình xoay trang tổng kết phiên 10s)
         if self.lcd:
@@ -569,6 +591,7 @@ class NutritionStationStateMachine:
                             session_active=eff_session,
                             order_progress=self._order_progress_label,
                             just_checked=False,
+                            workflow_mode=self.workflow_mode,
                         )
                         self._last_lcd_state = display_state
                         self._last_lcd_batch = batch_code
@@ -589,7 +612,30 @@ class NutritionStationStateMachine:
         override_quality: str | None = None,
         workflow_mode: str = "AUTO",
     ) -> dict[str, Any]:
-        """Chụp khung hình camera, chạy YOLO26n NCNN và tính toán dinh dưỡng (hỗ trợ AUTO & MANUAL_TRIGGER)."""
+        """Chụp khung hình camera, chạy YOLO26n NCNN và tính toán dinh dưỡng (đồng bộ khóa _inspection_lock)."""
+        wf_mode = "MANUAL_TRIGGER" if str(workflow_mode).upper() == "MANUAL_TRIGGER" else "AUTO"
+        if wf_mode == "MANUAL_TRIGGER":
+            with self._lock:
+                self._manual_override_active = True
+                if self.state != StationState.INSPECTING and float(self.scale.current_weight) >= settings.idle_weight_g:
+                    self.state = StationState.INSPECTING
+                    self.scale.station_state = self.state.value
+        with self._inspection_lock:
+            return self._execute_inspection_unlocked(
+                weight_gram=weight_gram,
+                override_label=override_label,
+                override_quality=override_quality,
+                workflow_mode=wf_mode,
+            )
+
+    def _execute_inspection_unlocked(
+        self,
+        weight_gram: float | None = None,
+        override_label: str | None = None,
+        override_quality: str | None = None,
+        workflow_mode: str = "AUTO",
+    ) -> dict[str, Any]:
+        """Thực thi nhận diện AI và ghi nhận phiếu bên trong _inspection_lock."""
         if self.lcd and hasattr(self.lcd, "clear_summary"):
             self.lcd.clear_summary()
 
@@ -671,6 +717,7 @@ class NutritionStationStateMachine:
             self._lcd_hold_until = 0.0
             self.workflow_mode = wf_mode
             if wf_mode == "MANUAL_TRIGGER":
+                self._manual_override_active = True
                 self._manual_grace_until = time.time() + 1.5
                 if self.state != StationState.INSPECTING:
                     self.state = StationState.INSPECTING
@@ -683,6 +730,7 @@ class NutritionStationStateMachine:
                 w,
                 session_active=True,
                 order_progress=self._order_progress_label,
+                workflow_mode="MANUAL_TRIGGER",
             )
 
         frame = self.camera.get_frame()
@@ -843,7 +891,7 @@ class NutritionStationStateMachine:
             same_active_class = bool(
                 active_batch_class and active_batch_class.lower() == nutrition["class_name"].lower()
             )
-            if batch_accumulated and same_active_class:
+            if batch_accumulated and (same_active_class or override_label is None):
                 if (
                     active_batch_log_id
                     and active_batch_order_id == target_order_id
@@ -967,6 +1015,7 @@ class NutritionStationStateMachine:
                 session_active=eff_session,
                 order_progress=self._order_progress_label,
                 just_checked=just_checked_new,
+                workflow_mode=wf_mode,
             )
             self._last_lcd_state = StationState.CHECKOUT.value
             self._last_lcd_batch = batch_code

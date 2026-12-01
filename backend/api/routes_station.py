@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from backend.api.deps import (
+    require_admin,
+    require_receiver,
+    require_station_viewer,
+    verify_admin_pin,
+)
 from backend.core.config import settings
 from backend.services.station_service import station_service
 
@@ -69,15 +75,15 @@ class SimulateButtonRequest(BaseModel):
     hold_seconds: float = Field(0.0, ge=0.0, le=15.0)
 
 
-@router.get("/state")
+@router.get("/state", dependencies=[Depends(require_station_viewer)])
 def get_station_state():
-    """Trả về trạng thái thời gian thực hiện tại của trạm cân."""
+    """Trả về trạng thái thời gian thực hiện tại của trạm cân (RECEIVER & ADMIN phần cứng)."""
     return station_service.state_machine.snapshot()
 
 
-@router.post("/tare")
+@router.post("/tare", dependencies=[Depends(require_station_viewer)])
 def tare_scale():
-    """Trừ bì (Tare) đưa bàn cân (kèm nắp/khay) về 0.0g và reset trạng thái về IDLE ngay lập tức."""
+    """Trừ bì (Tare) đưa bàn cân về 0.0g (RECEIVER trừ bì rổ đựng & ADMIN test phần cứng)."""
     ok = station_service.scale.tare(samples=21)
     if not ok:
         raise HTTPException(status_code=503, detail=station_service.scale.last_error or "Tare thất bại.")
@@ -90,26 +96,35 @@ def tare_scale():
     }
 
 
-@router.post("/reset")
+@router.post("/calibrate", dependencies=[Depends(require_admin), Depends(verify_admin_pin)])
+def calibrate_station_alias():
+    """Điểm cuối tương thích cho kiểm thử/hiệu chuẩn cân tại trạm (Chỉ ADMIN)."""
+    ok = station_service.scale.tare(samples=21)
+    if not ok:
+        raise HTTPException(status_code=503, detail=station_service.scale.last_error or "Tare hiệu chuẩn thất bại.")
+    return {
+        "ok": True,
+        "offset": round(station_service.scale.offset, 1),
+        "scale_ratio": round(station_service.scale.scale_ratio, 4),
+    }
+
+
+@router.post("/reset", dependencies=[Depends(require_receiver)])
 def reset_station_session(body: ResetSessionRequest | None = None):
-    """Reset toàn bộ phiên cân về IDLE, xóa bounding box + kết quả AI cũ (tùy chọn reset phiếu đang chọn)."""
+    """Reset phiên cân hiện tại về IDLE, xóa bbox & kết quả AI (Chỉ RECEIVER; reset phiếu do CHEF thực hiện)."""
     req = body or ResetSessionRequest()
-    snap = station_service.state_machine.reset_session()
-    updated_order = None
     if req.reset_order:
-        from backend.database.crud import reset_procurement_order
-
-        target_order_id = req.order_id or station_service.state_machine.active_order_id
-        if target_order_id:
-            updated_order = reset_procurement_order(target_order_id)
-            if updated_order:
-                station_service._on_station_event("order_updated", {"order": updated_order})
-    return {"ok": True, "snapshot": snap, "order": updated_order}
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Đầu bếp trưởng (CHEF) mới có quyền reset tiến độ phiếu nguyên liệu.",
+        )
+    snap = station_service.state_machine.reset_session()
+    return {"ok": True, "snapshot": snap, "order": None}
 
 
-@router.post("/inspect")
+@router.post("/inspect", dependencies=[Depends(require_receiver)])
 def trigger_inspection(body: InspectRequest | None = None):
-    """Kích hoạt chụp ảnh & chạy suy luận AI YOLO26n ngay lập tức (mặc định Luồng 2 - Chủ động)."""
+    """Kích hoạt chụp ảnh & chạy suy luận AI YOLO26n ngay lập tức (Chỉ RECEIVER)."""
     req = body or InspectRequest()
     wf_mode = "AUTO" if str(req.workflow_mode).upper() == "AUTO" else "MANUAL_TRIGGER"
     result = station_service.state_machine.run_inspection(
@@ -125,9 +140,9 @@ def trigger_inspection(body: InspectRequest | None = None):
     }
 
 
-@router.post("/session/start")
+@router.post("/session/start", dependencies=[Depends(require_receiver)])
 def start_station_session(body: SessionStartRequest | None = None):
-    """Bắt đầu Phiên kiểm tra (tự động chọn phiếu PENDING/IN_PROGRESS gần nhất hoặc phiên tự do)."""
+    """Bắt đầu Phiên kiểm tra (Chỉ RECEIVER)."""
     req = body or SessionStartRequest()
     snap = station_service.state_machine.start_session(order_id=req.order_id)
     return {
@@ -139,9 +154,9 @@ def start_station_session(body: SessionStartRequest | None = None):
     }
 
 
-@router.post("/session/end")
+@router.post("/session/end", dependencies=[Depends(require_receiver)])
 def end_station_session():
-    """Kết thúc Phiên kiểm tra, tính tổng kết phiên, phát WebSocket và hiển thị LCD 16x2."""
+    """Kết thúc Phiên kiểm tra & Tổng kết (Chỉ RECEIVER)."""
     res = station_service.state_machine.end_session()
     return {
         "ok": True,
@@ -151,24 +166,24 @@ def end_station_session():
     }
 
 
-@router.post("/session/toggle")
+@router.post("/session/toggle", dependencies=[Depends(require_receiver)])
 def toggle_station_session(body: SessionStartRequest | None = None):
-    """Đảo trạng thái Bắt đầu / Kết thúc & Tổng kết phiên (tương đương nhấn BTN 2)."""
+    """Đảo trạng thái Bắt đầu / Kết thúc & Tổng kết phiên (Chỉ RECEIVER)."""
     req = body or SessionStartRequest()
     res = station_service.state_machine.toggle_session(order_id=req.order_id)
     return {"ok": True, **res}
 
 
-@router.post("/free-mode")
+@router.post("/free-mode", dependencies=[Depends(require_receiver)])
 def toggle_free_mode(body: FreeModeRequest):
-    """Bật/tắt chế độ tự do trên Web (cho phép cân AI tự động không cần mở phiên theo phiếu)."""
+    """Bật/tắt chế độ tự do tại quầy (Chỉ RECEIVER)."""
     snap = station_service.state_machine.set_free_mode(body.enabled)
     return {"ok": True, "free_mode": snap["free_mode"], "snapshot": snap}
 
 
-@router.post("/commit")
+@router.post("/commit", dependencies=[Depends(require_receiver)])
 def commit_receipt(body: CommitRequest | None = None):
-    """Chốt đơn / Lưu phiếu kiểm định dinh dưỡng vào SQLite."""
+    """Chốt đơn / Lưu phiếu kiểm định dinh dưỡng vào SQLite (Chỉ RECEIVER)."""
     req = body or CommitRequest()
     return station_service.commit_current_inspection(
         override_class=req.override_class,
@@ -178,9 +193,9 @@ def commit_receipt(body: CommitRequest | None = None):
     )
 
 
-@router.post("/reject")
+@router.post("/reject", dependencies=[Depends(require_receiver)])
 def reject_goods(body: RejectRequest):
-    """Từ chối lô hàng không đạt cảm quan, lưu bản ghi REJECTED (không cộng vào phiếu nhập kho)."""
+    """Từ chối lô hàng không đạt cảm quan, lưu bản ghi REJECTED (Chỉ RECEIVER)."""
     try:
         return station_service.reject_current_inspection(
             reason=body.reason,
@@ -191,32 +206,32 @@ def reject_goods(body: RejectRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/override-food")
+@router.post("/override-food", dependencies=[Depends(require_receiver)])
 def override_food(body: OverrideFoodRequest):
-    """Cho phép đầu bếp chọn lại loại thực phẩm và tính lại dinh dưỡng theo trọng lượng đang cân."""
+    """Chọn lại loại thực phẩm khi AI nhận nhầm tại trạm (Chỉ RECEIVER)."""
     insp = station_service.state_machine.override_current_food(body.class_name)
     if settings.mock_hardware and station_service.camera:
         station_service.camera.set_mock_scene(food_label=body.class_name)
     return {"ok": True, "inspection": insp}
 
 
-@router.post("/auto-commit")
+@router.post("/auto-commit", dependencies=[Depends(require_receiver)])
 def toggle_auto_commit(body: AutoCommitRequest):
-    """Bật/tắt tự động lưu phiếu ngay khi cân ổn định."""
+    """Bật/tắt tự động lưu phiếu ngay khi cân ổn định (Chỉ RECEIVER)."""
     enabled = station_service.state_machine.set_auto_commit(body.enabled)
     return {"ok": True, "auto_commit": enabled}
 
 
-@router.post("/active-order")
+@router.post("/active-order", dependencies=[Depends(require_receiver)])
 def set_active_order(body: ActiveOrderRequest):
-    """Chọn Phiếu Yêu Cầu Nguyên Liệu đang tiếp nhận tại trạm để tự động tích xanh."""
+    """Chọn Phiếu Yêu Cầu Nguyên Liệu đang tiếp nhận tại trạm (Chỉ RECEIVER)."""
     active_id = station_service.state_machine.set_active_order(body.order_id)
     return {"ok": True, "active_order_id": active_id}
 
 
-@router.post("/simulate/weight")
+@router.post("/simulate/weight", dependencies=[Depends(require_station_viewer)])
 def simulate_weight(body: SimulateWeightRequest):
-    """Giả lập trọng lượng trên bàn cân khi MOCK_HARDWARE=True."""
+    """Giả lập trọng lượng trên bàn cân khi MOCK_HARDWARE=True (RECEIVER & ADMIN)."""
     if not settings.mock_hardware:
         raise HTTPException(status_code=400, detail="Chỉ hỗ trợ giả lập khi MOCK_HARDWARE=True.")
     station_service.scale.set_simulated_weight(body.weight_gram)
@@ -224,9 +239,9 @@ def simulate_weight(body: SimulateWeightRequest):
     return {"ok": True, "weight_gram": body.weight_gram}
 
 
-@router.post("/simulate/ai")
+@router.post("/simulate/ai", dependencies=[Depends(require_station_viewer)])
 def simulate_ai(body: SimulateAIRequest):
-    """Giả lập loại thực phẩm và chất lượng tươi/hỏng khi MOCK_HARDWARE=True."""
+    """Giả lập loại thực phẩm và chất lượng tươi/hỏng khi MOCK_HARDWARE=True (RECEIVER & ADMIN)."""
     if not settings.mock_hardware:
         raise HTTPException(status_code=400, detail="Chỉ hỗ trợ giả lập khi MOCK_HARDWARE=True.")
     if hasattr(station_service.detector, "force_next"):
@@ -239,9 +254,9 @@ def simulate_ai(body: SimulateAIRequest):
     return {"ok": True, "label": body.label, "quality": body.quality}
 
 
-@router.post("/simulate/button")
+@router.post("/simulate/button", dependencies=[Depends(require_station_viewer)])
 def simulate_hardware_button(body: SimulateButtonRequest):
-    """Giả lập nhấn 3 nút bấm vật lý (BTN_SESSION, BTN_INSPECT, BTN_POWER) khi MOCK_HARDWARE=True."""
+    """Giả lập nhấn 3 nút bấm vật lý (BTN_SESSION, BTN_INSPECT, BTN_POWER) khi MOCK_HARDWARE=True (RECEIVER & ADMIN)."""
     if not settings.mock_hardware:
         raise HTTPException(status_code=400, detail="Chỉ hỗ trợ giả lập nút bấm khi MOCK_HARDWARE=True.")
     try:

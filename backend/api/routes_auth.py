@@ -5,12 +5,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from backend.core.security import (
+from backend.api.deps import (
     ALL_ROLES,
-    ROLE_ADMIN,
-    create_access_token,
     get_current_user,
-    require_roles,
+    require_admin,
+)
+from backend.core.security import (
+    create_access_token,
     verify_password,
 )
 from backend.database.crud import (
@@ -77,13 +78,13 @@ def get_me(user: dict = Depends(get_current_user)):
     return {"user": user}
 
 
-@router.get("/api/users", dependencies=[Depends(require_roles(ROLE_ADMIN))])
+@router.get("/api/users", dependencies=[Depends(require_admin)])
 def get_users_list():
     """Danh sách toàn bộ tài khoản nhân viên (Chỉ Admin)."""
     return list_users()
 
 
-@router.post("/api/users", dependencies=[Depends(require_roles(ROLE_ADMIN))])
+@router.post("/api/users", dependencies=[Depends(require_admin)])
 def add_user(body: CreateUserRequest):
     """Tạo tài khoản nhân viên mới (Chỉ Admin)."""
     role_up = body.role.strip().upper()
@@ -94,7 +95,7 @@ def add_user(body: CreateUserRequest):
     return create_user(body.username, body.password, body.full_name, role_up)
 
 
-@router.put("/api/users/{user_id}", dependencies=[Depends(require_roles(ROLE_ADMIN))])
+@router.put("/api/users/{user_id}", dependencies=[Depends(require_admin)])
 def edit_user(user_id: int, body: UpdateUserRequest):
     """Cập nhật thông tin hoặc phân quyền nhân viên (Chỉ Admin)."""
     fields = {k: v for k, v in body.model_dump().items() if v is not None}
@@ -106,7 +107,7 @@ def edit_user(user_id: int, body: UpdateUserRequest):
     return updated
 
 
-@router.delete("/api/users/{user_id}", dependencies=[Depends(require_roles(ROLE_ADMIN))])
+@router.delete("/api/users/{user_id}", dependencies=[Depends(require_admin)])
 def remove_user(user_id: int, current: dict = Depends(get_current_user)):
     """Xóa tài khoản nhân viên (không thể tự xóa chính mình)."""
     if str(user_id) == str(current.get("sub")):

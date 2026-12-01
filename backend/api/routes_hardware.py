@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from backend.core.security import ROLE_ADMIN, require_roles, verify_admin_pin
+from backend.api.deps import require_admin, verify_admin_pin
 from backend.services.station_service import station_service
 
 router = APIRouter(prefix="/api/hardware", tags=["Hardware & Calibration"])
@@ -21,13 +21,13 @@ class LcdTestRequest(BaseModel):
     line2: str = "RASPBERRY PI 4"
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(require_admin)])
 def hardware_status():
-    """Trả về trạng thái chi tiết Camera, HX711, LCD I2C và NCNN AI."""
+    """Trả về trạng thái chi tiết Camera, HX711, LCD I2C và NCNN AI (Chỉ ADMIN)."""
     return station_service.get_hardware_diagnostics()
 
 
-@router.post("/calibrate/tare", dependencies=[Depends(require_roles(ROLE_ADMIN)), Depends(verify_admin_pin)])
+@router.post("/calibrate/tare", dependencies=[Depends(require_admin), Depends(verify_admin_pin)])
 def calibrate_step_tare():
     """Bước 1 hiệu chuẩn trên Web: Đảm bảo đĩa cân trống và lấy điểm 0 (Tare)."""
     ok = station_service.scale.tare(samples=21)
@@ -40,7 +40,7 @@ def calibrate_step_tare():
     }
 
 
-@router.post("/calibrate/measure", dependencies=[Depends(require_roles(ROLE_ADMIN)), Depends(verify_admin_pin)])
+@router.post("/calibrate/measure", dependencies=[Depends(require_admin), Depends(verify_admin_pin)])
 def calibrate_step_measure(body: CalibrateMeasureRequest):
     """Bước 2 hiệu chuẩn trên Web: Đo vật chuẩn đã biết khối lượng và lưu calibration.json."""
     res = station_service.scale.calibrate_with_known_weight(
@@ -52,15 +52,15 @@ def calibrate_step_measure(body: CalibrateMeasureRequest):
     return res
 
 
-@router.post("/calibrate/invert", dependencies=[Depends(require_roles(ROLE_ADMIN)), Depends(verify_admin_pin)])
+@router.post("/calibrate/invert", dependencies=[Depends(require_admin), Depends(verify_admin_pin)])
 def calibrate_invert_sign():
     """Đảo dấu hệ số scale_ratio nếu chiều lực Loadcell bị ngược."""
     new_ratio = station_service.scale.invert_calibration_sign()
     return {"ok": True, "scale_ratio": round(new_ratio, 4)}
 
 
-@router.post("/lcd/test")
+@router.post("/lcd/test", dependencies=[Depends(require_admin)])
 def test_lcd_display(body: LcdTestRequest):
-    """Gửi nội dung kiểm tra trực tiếp ra màn hình LCD 16x2 I2C."""
+    """Gửi nội dung kiểm tra trực tiếp ra màn hình LCD 16x2 I2C (Chỉ ADMIN)."""
     station_service.lcd.write_lines(body.line1, body.line2)
     return {"ok": True, "lcd": station_service.lcd.get_status()}

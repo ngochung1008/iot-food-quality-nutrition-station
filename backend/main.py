@@ -52,10 +52,12 @@ async def lifespan(_: FastAPI):
     SHUTDOWN_EVENT.clear()
     station_service.ws_hub.set_loop(asyncio.get_running_loop())
     station_service.start()
-    yield
-    SHUTDOWN_EVENT.set()
-    station_service.ws_hub.close_all()
-    station_service.stop()
+    try:
+        yield
+    finally:
+        SHUTDOWN_EVENT.set()
+        station_service.ws_hub.close_all()
+        station_service.stop()
 
 
 app = FastAPI(

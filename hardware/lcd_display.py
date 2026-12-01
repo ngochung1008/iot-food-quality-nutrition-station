@@ -84,12 +84,14 @@ class LCDDisplayManager:
         self.last_error: str | None = None
         self._last_line1: str = ""
         self._last_line2: str = ""
+        self._backlight_enabled: bool = True
         self._mock_lcd = MockLCDDriver(cols=self.cols, rows=self.rows)
         self._summary_payload: dict[str, Any] | None = None
         self._summary_start: float = 0.0
         self._summary_until: float = 0.0
         self._summary_interval: float = 2.5
         self._checked_flash_start: float = 0.0
+        self._checked_flash_delay: float = 0.6
         self._checked_flash_until: float = 0.0
 
         if self.mock_mode:
@@ -139,6 +141,7 @@ class LCDDisplayManager:
         l2 = format_lcd_line(line2, self.cols)
 
         with self._lock:
+            self._backlight_enabled = True
             if l1 == self._last_line1 and l2 == self._last_line2:
                 return
             self._last_line1 = l1
@@ -160,17 +163,50 @@ class LCDDisplayManager:
                 self.hardware_available = False
                 self._lcd = None
 
-    def trigger_checked_flash(self, duration_s: float = 2.5) -> None:
-        """Kích hoạt nháy dòng 2 'DA TICH XANH!' khi vừa tích xanh phiếu thành công."""
+    def trigger_checked_flash(self, duration_s: float = 1.5, delay_s: float = 0.6) -> None:
+        """Kích hoạt hiển thị Bước 4 'DA TICH XANH! / NHAC HANG RA: 0g' trong 1.5s ngay sau Bước 3."""
         now = time.monotonic()
         with self._lock:
             self._checked_flash_start = now
-            self._checked_flash_until = now + max(0.5, float(duration_s))
+            self._checked_flash_delay = max(0.0, float(delay_s))
+            self._checked_flash_until = now + self._checked_flash_delay + max(0.5, float(duration_s))
 
     def is_flash_active(self) -> bool:
-        """Kiểm tra dòng 2 có đang trong chu kỳ nháy 'DA TICH XANH!' hay không."""
+        """Kiểm tra chu kỳ chuyển Bước 3 -> Bước 4 'DA TICH XANH!' có đang hoạt động hay không."""
         with self._lock:
             return time.monotonic() < self._checked_flash_until
+
+    def shutdown_display(self) -> None:
+        """Xóa trắng 2 dòng, ẩn con trỏ và tắt đèn nền LCD 16x2 khi tắt máy / dừng server."""
+        self.clear_summary()
+        with self._lock:
+            self._last_line1 = " " * self.cols
+            self._last_line2 = " " * self.cols
+            self._backlight_enabled = False
+            lcd_dev = self._lcd
+            self._lcd = None
+            self.hardware_available = False
+
+        if self.mock_mode:
+            self._mock_lcd.write("", "")
+            logger.info("[LCD MOCK] Đã xóa trắng màn hình và tắt đèn nền LCD 16x2.")
+            return
+
+        if lcd_dev is not None:
+            try:
+                lcd_dev.clear()
+                try:
+                    lcd_dev.cursor_mode = "hide"
+                except Exception:
+                    pass
+                lcd_dev.backlight_enabled = False
+                try:
+                    lcd_dev.close(clear=True)
+                except Exception:
+                    pass
+                logger.info("[LCD] Đã xóa trắng và tắt đèn nền LCD 16x2 I2C.")
+            except Exception as exc:
+                logger.debug(f"[LCD] Lỗi khi tắt màn hình LCD: {exc}")
 
     def start_session_summary(
         self,
@@ -262,6 +298,7 @@ class LCDDisplayManager:
         session_active: bool | None = None,
         order_progress: str | None = None,
         just_checked: bool = False,
+        workflow_mode: str = "AUTO",
     ) -> None:
         """Hiển thị thông tin cân nặng, tên thực phẩm và trạng thái kiểm định lên LCD 16x2 (ASCII 16 ký tự)."""
         st = state.upper().strip()
@@ -302,30 +339,34 @@ class LCDDisplayManager:
             return
 
         if just_checked:
-            self.trigger_checked_flash(duration_s=2.5)
+            self.trigger_checked_flash(duration_s=1.5, delay_s=0.6)
 
         if st == "CHECKOUT":
-            name_clean = strip_vietnamese_diacritics(food_name or "THUC PHAM").upper().strip()
-            if confidence is not None and confidence > 0:
-                pct = int(round(confidence * 100.0 if confidence <= 1.0 else confidence))
-                suffix = f" {pct}%"
-                l1 = f"{name_clean[: max(1, self.cols - len(suffix))]}{suffix}"
-            else:
-                l1 = name_clean[: self.cols]
-
             now = time.monotonic()
             with self._lock:
-                flash_active = now < self._checked_flash_until
-                flash_phase = int((now - self._checked_flash_start) / 0.9) % 2 if flash_active else 1
+                flash_start = self._checked_flash_start
+                flash_delay = self._checked_flash_delay
+                flash_until = self._checked_flash_until
+            in_step4_checked = (flash_start + flash_delay) <= now < flash_until
 
-            if just_checked or (flash_active and flash_phase == 0):
-                l2 = "DA TICH XANH!"
-            elif quality_status == "REJECTED":
-                l2 = self._fit_weight_tag(grams, "[TU CHOI]")
-            elif quality_status == "WARNING":
-                l2 = self._fit_weight_tag(grams, "[CANH BAO]")
+            if in_step4_checked:
+                l1 = "DA TICH XANH!"
+                l2 = "NHAC HANG RA: 0g"
             else:
-                l2 = self._fit_weight_tag(grams, "[OK]")
+                name_clean = strip_vietnamese_diacritics(food_name or "THUC PHAM").upper().strip()
+                if confidence is not None and confidence > 0:
+                    pct = int(round(confidence * 100.0 if confidence <= 1.0 else confidence))
+                    suffix = f" {pct}%"
+                    l1 = f"{name_clean[: max(1, self.cols - len(suffix))]}{suffix}"
+                else:
+                    l1 = name_clean[: self.cols]
+
+                if quality_status == "REJECTED":
+                    l2 = self._fit_weight_tag(grams, "TU CHOI")
+                elif quality_status == "WARNING":
+                    l2 = self._fit_weight_tag(grams, "CANH BAO")
+                else:
+                    l2 = self._fit_weight_tag(grams, "OK")
         elif not session_active:
             l1 = "CHUA MO PHIEN"
             if grams >= 5.0:
@@ -343,7 +384,8 @@ class LCDDisplayManager:
             l2 = f"{grams:.1f}g ..."
         elif st == "INSPECTING":
             l1 = "AI DANG QUET..."
-            l2 = f"{grams:.1f}g"
+            flow_tag = "[LUONG 2]" if str(workflow_mode).upper() == "MANUAL_TRIGGER" else "[LUONG 1]"
+            l2 = self._fit_weight_tag(grams, flow_tag)
         else:
             l1 = st
             l2 = f"{grams:.1f}g"
@@ -356,6 +398,7 @@ class LCDDisplayManager:
             l1 = self._last_line1
             l2 = self._last_line2
             err = self.last_error
+            backlight_on = self._backlight_enabled
 
         if self.mock_mode:
             status = "PASS (MOCK)"
@@ -379,6 +422,7 @@ class LCDDisplayManager:
                 "rows": self.rows,
                 "line1": l1,
                 "line2": l2,
+                "backlight_enabled": backlight_on,
                 "last_error": err,
             },
         }
