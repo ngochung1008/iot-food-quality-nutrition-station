@@ -23,6 +23,7 @@ from backend.database.crud import (
     utc_now_iso,
 )
 from hardware.camera import CameraManager
+from hardware.gpio_panel import GPIOPanelManager
 from hardware.lcd_display import LCDDisplayManager
 from hardware.loadcell import LoadcellManager
 
@@ -109,6 +110,7 @@ class StationService:
         self.scale: LoadcellManager | None = None
         self.camera: CameraManager | None = None
         self.lcd: LCDDisplayManager | None = None
+        self.gpio_panel: GPIOPanelManager | None = None
         self.detector = None
         self.state_machine: NutritionStationStateMachine | None = None
 
@@ -147,6 +149,7 @@ class StationService:
         self.scale = LoadcellManager()
         self.camera = CameraManager()
         self.lcd = LCDDisplayManager()
+        self.gpio_panel = GPIOPanelManager()
         self.detector = build_detector()
         self.camera.start()
 
@@ -156,7 +159,17 @@ class StationService:
             detector=self.detector,
             lcd=self.lcd,
             on_event=self._on_station_event,
+            gpio_panel=self.gpio_panel,
+            session_active=False,
         )
+        self.gpio_panel.bind_handlers(
+            on_session_toggle=self.toggle_session,
+            on_tare=self.tare_from_hardware,
+            on_manual_inspect=self.trigger_manual_inspection_action,
+            on_shutdown=self.handle_hardware_shutdown,
+            lcd=self.lcd,
+        )
+        self.gpio_panel.start()
 
         self._stop_event.clear()
         self._worker_thread = threading.Thread(
@@ -177,12 +190,57 @@ class StationService:
         self._stop_event.set()
         if self._worker_thread and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=1.5)
+        if self.gpio_panel:
+            self.gpio_panel.cleanup()
         if self.camera:
             self.camera.stop()
         if self.scale:
             self.scale.cleanup()
         self._started = False
         logger.info("[STATION] Đã dừng hệ thống và giải phóng phần cứng.")
+
+    def toggle_session(self, order_id: str | None = None) -> dict[str, Any]:
+        """Bắt đầu hoặc Kết thúc & Tổng kết phiên kiểm tra (gọi từ BTN 1 hoặc Web)."""
+        assert self.state_machine
+        return self.state_machine.toggle_session(order_id=order_id)
+
+    def tare_from_hardware(self) -> dict[str, Any]:
+        """Thực hiện Tare nhanh về 0.0g khi giữ nút BTN 1 >= 2.5s."""
+        assert self.scale and self.state_machine
+        ok = self.scale.tare(samples=21)
+        if not ok:
+            if self.gpio_panel:
+                self.gpio_panel.trigger_alert_led(2.5)
+            return {"ok": False, "error": self.scale.last_error or "Tare thất bại."}
+        snap = self.state_machine.reset_after_tare()
+        if self.gpio_panel:
+            self.gpio_panel.trigger_success_led(1.2)
+        return {"ok": True, "weight_gram": float(self.scale.current_weight), "snapshot": snap}
+
+    def trigger_manual_inspection_action(
+        self,
+        override_label: str | None = None,
+        override_quality: str | None = None,
+    ) -> dict[str, Any]:
+        """Chạy nhận diện AI tức thì bỏ qua chờ ổn định 0.8s (Luồng 2 - BTN 2 / Web)."""
+        assert self.state_machine
+        return self.state_machine.run_inspection(
+            override_label=override_label,
+            override_quality=override_quality,
+            workflow_mode="MANUAL_TRIGGER",
+        )
+
+    def handle_hardware_shutdown(self) -> dict[str, Any]:
+        """Xử lý tắt máy Raspberry Pi an toàn khi nhấn giữ nút BTN 3 >= 3.0s."""
+        self._on_station_event("system_shutdown", {"mock_hardware": settings.mock_hardware, "ts": time.time()})
+        if self.gpio_panel:
+            return self.gpio_panel.execute_safe_shutdown()
+        return {"ok": True, "shutdown_triggered": True}
+
+    def simulate_button(self, button: str, hold_seconds: float = 0.0) -> dict[str, Any]:
+        """Giả lập thao tác 3 nút bấm vật lý trên Windows/Test (MOCK_HARDWARE=True)."""
+        assert self.gpio_panel
+        return self.gpio_panel.simulate_button(button, hold_seconds=hold_seconds)
 
     def _on_station_event(self, event_type: str, payload: dict[str, Any]) -> None:
         self.ws_hub.broadcast_sync({"event": event_type, "data": payload})
@@ -209,6 +267,7 @@ class StationService:
         cam_st = self.camera.get_status()
         hx_st = self.scale.get_status()
         lcd_st = self.lcd.get_status()
+        gpio_st = self.gpio_panel.get_status() if self.gpio_panel else {"status": "WARN", "leds": {}}
 
         ai_ready = bool(self.detector.is_ready)
         ai_st = {
@@ -251,6 +310,8 @@ class StationService:
             "camera": cam_st,
             "hx711": hx_st,
             "lcd": lcd_st,
+            "gpio_panel": gpio_st,
+            "leds": gpio_st.get("leds", {}),
             "ai": ai_st,
             "timestamp": time.time(),
         }
@@ -375,7 +436,16 @@ class StationService:
             self.state_machine.last_committed_receipt = receipt
             self.state_machine.mark_session_committed()
 
+            if self.gpio_panel:
+                if quality_st in {"WARNING", "REJECTED"}:
+                    self.gpio_panel.trigger_alert_led(2.5)
+                else:
+                    self.gpio_panel.trigger_success_led(2.0)
+
             if updated_order is not None:
+                self.state_machine.refresh_order_progress(updated_order)
+                if self.lcd and hasattr(self.lcd, "trigger_checked_flash"):
+                    self.lcd.trigger_checked_flash(2.4)
                 self._on_station_event("order_updated", {"order": updated_order})
 
             self._on_station_event("receipt_committed", {"receipt": receipt, "snapshot": self.state_machine.snapshot()})
@@ -491,6 +561,8 @@ class StationService:
             insp["committed"] = True
             self.state_machine.last_committed_receipt = receipt
             self.state_machine.mark_session_committed()
+            if self.gpio_panel:
+                self.gpio_panel.trigger_alert_led(2.5)
 
             snap = self.state_machine.snapshot()
             self._on_station_event("receipt_committed", {"receipt": receipt, "snapshot": snap})
@@ -595,6 +667,12 @@ class StationService:
         insert_intake_log(receipt)
         insp["committed"] = True
         self.state_machine.last_committed_receipt = receipt
+        self.state_machine.mark_session_committed()
+        self.state_machine.refresh_order_progress(updated_order)
+        if self.gpio_panel:
+            self.gpio_panel.trigger_success_led(2.0)
+        if self.lcd and hasattr(self.lcd, "trigger_checked_flash"):
+            self.lcd.trigger_checked_flash(2.4)
 
         self._on_station_event("order_updated", {"order": updated_order})
         self._on_station_event("receipt_committed", {"receipt": receipt, "snapshot": self.state_machine.snapshot()})

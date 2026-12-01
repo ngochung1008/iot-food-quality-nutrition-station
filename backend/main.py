@@ -18,10 +18,9 @@ from backend.api.routes_kitchen import router as kitchen_router
 from backend.api.routes_reports import router as reports_router
 from backend.api.routes_station import router as station_router
 from backend.core.config import settings
+from backend.core.events import SHUTDOWN_EVENT
 from backend.core.logger import logger
 from backend.services.station_service import station_service
-
-SHUTDOWN_EVENT = threading.Event()
 
 
 def _install_uvicorn_exit_hook() -> None:

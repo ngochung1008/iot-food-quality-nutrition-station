@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import unicodedata
 from typing import Any
 
@@ -84,6 +85,12 @@ class LCDDisplayManager:
         self._last_line1: str = ""
         self._last_line2: str = ""
         self._mock_lcd = MockLCDDriver(cols=self.cols, rows=self.rows)
+        self._summary_payload: dict[str, Any] | None = None
+        self._summary_start: float = 0.0
+        self._summary_until: float = 0.0
+        self._summary_interval: float = 2.5
+        self._checked_flash_start: float = 0.0
+        self._checked_flash_until: float = 0.0
 
         if self.mock_mode:
             logger.info("[LCD] Khởi động ở chế độ MOCK_HARDWARE=True.")
@@ -153,6 +160,97 @@ class LCDDisplayManager:
                 self.hardware_available = False
                 self._lcd = None
 
+    def trigger_checked_flash(self, duration_s: float = 2.5) -> None:
+        """Kích hoạt nháy dòng 2 'DA TICH XANH!' khi vừa tích xanh phiếu thành công."""
+        now = time.monotonic()
+        with self._lock:
+            self._checked_flash_start = now
+            self._checked_flash_until = now + max(0.5, float(duration_s))
+
+    def is_flash_active(self) -> bool:
+        """Kiểm tra dòng 2 có đang trong chu kỳ nháy 'DA TICH XANH!' hay không."""
+        with self._lock:
+            return time.monotonic() < self._checked_flash_until
+
+    def start_session_summary(
+        self,
+        summary: dict[str, Any],
+        duration_s: float = 10.0,
+        page_interval_s: float = 2.5,
+    ) -> None:
+        """Hiển thị luân phiên Trang 1 & Trang 2 tổng kết phiên trên LCD 16x2 trong 10 giây."""
+        now = time.monotonic()
+        with self._lock:
+            self._summary_payload = dict(summary)
+            self._summary_start = now
+            self._summary_until = now + max(1.0, float(duration_s))
+            self._summary_interval = max(0.5, float(page_interval_s))
+        l1, l2 = self.get_summary_lines(0)
+        self.write_lines(l1, l2)
+
+    def clear_summary(self) -> None:
+        """Hủy hiển thị tổng kết phiên (ví dụ khi mở phiên mới hoặc quét hàng mới)."""
+        with self._lock:
+            self._summary_payload = None
+            self._summary_until = 0.0
+
+    def is_summary_active(self) -> bool:
+        """Kiểm tra LCD có đang chạy chu trình hiển thị tổng kết phiên hay không."""
+        with self._lock:
+            if self._summary_payload is None:
+                return False
+            if time.monotonic() < self._summary_until:
+                return True
+            self._summary_payload = None
+            self._summary_until = 0.0
+            return False
+
+    def get_summary_lines(self, page: int = 0) -> tuple[str, str]:
+        """Định dạng Trang 1 hoặc Trang 2 tổng kết phiên chuẩn ASCII 16 ký tự."""
+        with self._lock:
+            summary = dict(self._summary_payload or {})
+        if (page % 2) == 0:
+            items_cnt = int(summary.get("items_count", 0))
+            total_kg = float(summary.get("total_weight_g", 0.0)) / 1000.0
+            l1 = "TONG KET PHIEN"
+            l2 = f"{items_cnt} MON | {total_kg:.2f}kg"
+            if len(l2) > self.cols:
+                l2 = f"{items_cnt} MON|{total_kg:.1f}kg"
+            return l1, l2
+
+        total_kcal = int(round(float(summary.get("total_kcal", 0.0))))
+        total_cost = int(round(float(summary.get("total_cost_vnd", 0))))
+        l1 = f"KCAL: {total_kcal}"
+        l2 = f"TIEN: {total_cost}d"
+        if len(l2) > self.cols:
+            l2 = f"TIEN:{total_cost}d"
+        return l1, l2
+
+    def refresh_summary_if_active(self) -> bool:
+        """Cập nhật luân phiên Trang 1 <-> Trang 2 mỗi 2.5s; trả về True nếu đang hiển thị tổng kết."""
+        with self._lock:
+            if self._summary_payload is None:
+                return False
+            now = time.monotonic()
+            if now >= self._summary_until:
+                self._summary_payload = None
+                self._summary_until = 0.0
+                return False
+            page = int((now - self._summary_start) / self._summary_interval) % 2
+        l1, l2 = self.get_summary_lines(page)
+        self.write_lines(l1, l2)
+        return True
+
+    def _fit_weight_tag(self, grams: float, tag: str) -> str:
+        """Định dạng `<weight>g <tag>` vừa khít 16 ký tự LCD."""
+        candidate = f"{grams:.1f}g {tag}".strip()
+        if len(candidate) <= self.cols:
+            return candidate
+        candidate_int = f"{grams:.0f}g {tag}".strip()
+        if len(candidate_int) <= self.cols:
+            return candidate_int
+        return candidate_int[: self.cols]
+
     def display_station_status(
         self,
         state: str,
@@ -161,36 +259,91 @@ class LCDDisplayManager:
         kcal: float | None = None,
         quality_status: str | None = None,
         confidence: float | None = None,
+        session_active: bool | None = None,
+        order_progress: str | None = None,
+        just_checked: bool = False,
     ) -> None:
         """Hiển thị thông tin cân nặng, tên thực phẩm và trạng thái kiểm định lên LCD 16x2 (ASCII 16 ký tự)."""
         st = state.upper().strip()
         grams = max(0.0, float(weight_gram))
 
-        if st == "IDLE":
-            l1 = "TRAM CAN SAN SANG"
-            l2 = "0.0g | DAT VAT LEN"
+        # Chế độ tương thích cũ khi caller không truyền session_active
+        if session_active is None:
+            if st == "IDLE":
+                l1 = "TRAM CAN SAN SANG"
+                l2 = "0.0g | DAT VAT LEN"
+            elif st == "STABILIZING":
+                l1 = "DANG CAN ON DINH"
+                l2 = f"{grams:.1f}g ..."
+            elif st == "INSPECTING":
+                l1 = "AI DANG KIEM DINH"
+                l2 = f"KL: {grams:.1f}g"
+            elif st == "CHECKOUT":
+                name_clean = strip_vietnamese_diacritics(food_name or "THUC PHAM").upper().strip()
+                if quality_status == "REJECTED":
+                    l1 = f"{name_clean[:11]} LOI"
+                elif confidence is not None and confidence > 0:
+                    pct = int(round(confidence * 100.0 if confidence <= 1.0 else confidence))
+                    suffix = f" ({pct}%)"
+                    l1 = f"{name_clean[: max(1, 16 - len(suffix))]}{suffix}"
+                else:
+                    l1 = name_clean[:16]
+
+                kcal_int = int(round(kcal or 0))
+                line_detail = f"{grams:.1f}g | {kcal_int}kcal"
+                if len(line_detail) > 16:
+                    line_detail = f"{grams:.0f}g|{kcal_int}kcal"
+                l2 = line_detail
+            else:
+                l1 = st
+                l2 = f"{grams:.1f}g"
+
+            self.write_lines(l1, l2)
+            return
+
+        if just_checked:
+            self.trigger_checked_flash(duration_s=2.5)
+
+        if st == "CHECKOUT":
+            name_clean = strip_vietnamese_diacritics(food_name or "THUC PHAM").upper().strip()
+            if confidence is not None and confidence > 0:
+                pct = int(round(confidence * 100.0 if confidence <= 1.0 else confidence))
+                suffix = f" {pct}%"
+                l1 = f"{name_clean[: max(1, self.cols - len(suffix))]}{suffix}"
+            else:
+                l1 = name_clean[: self.cols]
+
+            now = time.monotonic()
+            with self._lock:
+                flash_active = now < self._checked_flash_until
+                flash_phase = int((now - self._checked_flash_start) / 0.9) % 2 if flash_active else 1
+
+            if just_checked or (flash_active and flash_phase == 0):
+                l2 = "DA TICH XANH!"
+            elif quality_status == "REJECTED":
+                l2 = self._fit_weight_tag(grams, "[TU CHOI]")
+            elif quality_status == "WARNING":
+                l2 = self._fit_weight_tag(grams, "[CANH BAO]")
+            else:
+                l2 = self._fit_weight_tag(grams, "[OK]")
+        elif not session_active:
+            l1 = "CHUA MO PHIEN"
+            if grams >= 5.0:
+                l2 = self._fit_weight_tag(grams, "| BAM BTN1")
+            else:
+                l2 = "BAM BTN1 BAT DAU"
+        elif st == "IDLE":
+            l1 = f"PHIEN: {order_progress}" if order_progress else "PHIEN: TU DO"
+            if grams >= 1.0:
+                l2 = self._fit_weight_tag(grams, "| DAT HANG")
+            else:
+                l2 = "0.0g | DAT HANG"
         elif st == "STABILIZING":
             l1 = "DANG CAN ON DINH"
             l2 = f"{grams:.1f}g ..."
         elif st == "INSPECTING":
-            l1 = "AI DANG KIEM DINH"
-            l2 = f"KL: {grams:.1f}g"
-        elif st == "CHECKOUT":
-            name_clean = strip_vietnamese_diacritics(food_name or "THUC PHAM").upper().strip()
-            if quality_status == "REJECTED":
-                l1 = f"{name_clean[:11]} LOI"
-            elif confidence is not None and confidence > 0:
-                pct = int(round(confidence * 100.0 if confidence <= 1.0 else confidence))
-                suffix = f" ({pct}%)"
-                l1 = f"{name_clean[: max(1, 16 - len(suffix))]}{suffix}"
-            else:
-                l1 = name_clean[:16]
-
-            kcal_int = int(round(kcal or 0))
-            line_detail = f"{grams:.1f}g | {kcal_int}kcal"
-            if len(line_detail) > 16:
-                line_detail = f"{grams:.0f}g|{kcal_int}kcal"
-            l2 = line_detail
+            l1 = "AI DANG QUET..."
+            l2 = f"{grams:.1f}g"
         else:
             l1 = st
             l2 = f"{grams:.1f}g"

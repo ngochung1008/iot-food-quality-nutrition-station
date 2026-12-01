@@ -172,7 +172,11 @@ export function updateWeightGauge(snapshot) {
   if (stateBar && stateText) {
     if (st === "IDLE" && (!insp || g < 8.0)) {
       stateBar.className = "pos-state-bar is-idle";
-      stateText.textContent = "Chờ đặt hàng lên đĩa cân (tối thiểu 15g)";
+      if (!snapshot.session_active && !snapshot.free_mode) {
+        stateText.textContent = "Chưa mở phiên — Bấm Bắt đầu phiên (BTN 1) hoặc Nhận diện ngay (BTN 2)";
+      } else {
+        stateText.textContent = "Đang mở phiên — Đặt thực phẩm lên đĩa cân (tối thiểu 15g)";
+      }
     } else if (st === "STABILIZING") {
       stateBar.className = "pos-state-bar is-stabilizing";
       stateText.textContent = `Đang ổn định cân... (${g.toFixed(1)}g)`;

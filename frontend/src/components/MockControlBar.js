@@ -6,6 +6,17 @@ import { apiClient } from "../services/apiClient.js";
 
 let isDrawerOpen = false;
 
+export function updateMockLedPanel(snapshot) {
+  const leds = snapshot?.leds || {};
+  const setLed = (id, on) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("is-on", Boolean(on));
+  };
+  setLed("mock-led-status", leds.status);
+  setLed("mock-led-success", leds.success);
+  setLed("mock-led-alert", leds.alert);
+}
+
 export function mountMockDrawer(rootEl, isMockMode, foodsList = [], onToast) {
   if (!isMockMode) {
     rootEl.innerHTML = "";
@@ -50,9 +61,26 @@ export function mountMockDrawer(rootEl, isMockMode, foodsList = [], onToast) {
         <select id="mock-food-select" class="select" style="width:100%; min-height:40px; margin-bottom:10px;">
           ${options}
         </select>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px;">
           <button id="mock-ai-fresh" class="btn btn-sm btn-green" type="button">Giả lập TƯƠI</button>
           <button id="mock-ai-rotten" class="btn btn-sm btn-danger" type="button">Giả lập HỎNG</button>
+        </div>
+
+        <div style="border-top:1px solid var(--border); padding-top:12px;">
+          <div style="font-size:14px; font-weight:600; color:var(--text-muted); margin-bottom:8px;">
+            3 Nút bấm vật lý &amp; 3 LED (Pi 4 GPIO)
+          </div>
+          <div class="led-cluster" style="margin-bottom:10px;">
+            <span class="led-pill"><span id="mock-led-status" class="led-dot led-blue"></span> LED Phiên</span>
+            <span class="led-pill"><span id="mock-led-success" class="led-dot led-green"></span> LED Đạt</span>
+            <span class="led-pill"><span id="mock-led-alert" class="led-dot led-red"></span> LED Cảnh báo</span>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+            <button id="mock-btn-session" class="btn btn-sm btn-outline" type="button">BTN1: Phiên</button>
+            <button id="mock-btn-tare" class="btn btn-sm btn-outline" type="button">BTN1 giữ: Tare</button>
+            <button id="mock-btn-inspect" class="btn btn-sm btn-primary" type="button">BTN2: Quét AI</button>
+            <button id="mock-btn-power" class="btn btn-sm btn-danger" type="button">BTN3 giữ: Tắt Pi</button>
+          </div>
         </div>
       </div>
 
@@ -112,4 +140,20 @@ export function mountMockDrawer(rootEl, isMockMode, foodsList = [], onToast) {
       onToast?.(e.message, "error");
     }
   });
+
+  const bindSimBtn = (id, btnName, holdSec, okMsg) => {
+    document.getElementById(id)?.addEventListener("click", async () => {
+      try {
+        const res = await apiClient.simulateButton(btnName, holdSec);
+        updateMockLedPanel(res?.snapshot);
+        if (okMsg) onToast?.(okMsg, "info");
+      } catch (e) {
+        onToast?.(e.message, "error");
+      }
+    });
+  };
+  bindSimBtn("mock-btn-session", "BTN_SESSION", 0.1, "Đã nhấn giả lập BTN 1 (Bắt đầu / Kết thúc phiên)");
+  bindSimBtn("mock-btn-tare", "BTN_SESSION", 2.6, "Đã giữ BTN 1 (>= 2.5s): Tare về 0.0g");
+  bindSimBtn("mock-btn-inspect", "BTN_INSPECT", 0.1, "Đã nhấn BTN 2: Nhận diện AI tức thì");
+  bindSimBtn("mock-btn-power", "BTN_POWER", 3.2, "Đã giữ BTN 3 (>= 3.0s): Kích hoạt tắt máy an toàn (Mock)");
 }

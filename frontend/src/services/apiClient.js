@@ -151,6 +151,27 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify({ order_id: orderId || null }),
     }),
+  startSession: (orderId = null) =>
+    request("/api/station/session/start", {
+      method: "POST",
+      body: JSON.stringify({ order_id: orderId || null }),
+    }),
+  endSession: () => request("/api/station/session/end", { method: "POST" }),
+  toggleSession: (orderId = null) =>
+    request("/api/station/session/toggle", {
+      method: "POST",
+      body: JSON.stringify({ order_id: orderId || null }),
+    }),
+  setFreeMode: (enabled) =>
+    request("/api/station/free-mode", {
+      method: "POST",
+      body: JSON.stringify({ enabled: Boolean(enabled) }),
+    }),
+  simulateButton: (button, holdSeconds = 0.0) =>
+    request("/api/station/simulate/button", {
+      method: "POST",
+      body: JSON.stringify({ button, hold_seconds: holdSeconds }),
+    }),
   simulateWeight: (weightGram) =>
     request("/api/station/simulate/weight", {
       method: "POST",

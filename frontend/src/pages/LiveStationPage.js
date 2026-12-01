@@ -42,6 +42,49 @@ export class LiveStationPage {
     }
 
     rootEl.innerHTML = `
+      <div class="session-control-bar">
+        <div class="session-bar-left">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <span id="session-status-badge" class="badge badge-neutral">CHƯA MỞ PHIÊN</span>
+            <span id="session-workflow-badge" class="badge badge-info">Luồng 1: Tự động</span>
+            <button id="btn-toggle-free-mode" class="btn btn-sm btn-outline" type="button">
+              Chế độ tự do: Tắt
+            </button>
+          </div>
+          <div id="session-live-metrics" class="session-metrics-line tabular-nums">
+            Chưa mở phiên — Nhấn Bắt đầu phiên (hoặc BTN 1) để cân &amp; tích xanh tự động.
+          </div>
+        </div>
+
+        <div class="session-bar-right">
+          <div class="led-cluster" aria-label="Trạng thái 3 đèn LED GPIO">
+            <span class="led-pill"><span id="station-led-status" class="led-dot led-blue"></span> LED Phiên</span>
+            <span class="led-pill"><span id="station-led-success" class="led-dot led-green"></span> LED Đạt chuẩn</span>
+            <span class="led-pill"><span id="station-led-alert" class="led-dot led-red"></span> LED Cảnh báo</span>
+          </div>
+          <button id="btn-toggle-session" class="btn btn-lg btn-green" type="button">
+            Bắt đầu phiên (BTN 1)
+          </button>
+        </div>
+      </div>
+
+      <div id="session-summary-modal" class="session-modal-backdrop" style="display:none;">
+        <div class="session-modal-card" role="dialog" aria-modal="true" aria-labelledby="session-summary-title">
+          <div class="card-head">
+            <div>
+              <h3 id="session-summary-title" class="card-title">Tổng Kết Phiên Kiểm Định</h3>
+              <div id="session-summary-sub" style="font-size:14px; color:var(--text-muted); margin-top:4px;">—</div>
+            </div>
+            <button id="btn-close-session-summary" class="btn btn-sm btn-outline" type="button">Đóng</button>
+          </div>
+          <div id="session-summary-body"></div>
+          <div style="display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:18px;">
+            <button id="btn-summary-new-session" class="btn btn-green" type="button">Mở phiên kiểm tra mới</button>
+            <button id="btn-summary-ok" class="btn btn-outline" type="button">Hoàn tất</button>
+          </div>
+        </div>
+      </div>
+
       <div class="station-pos-grid">
         <!-- Cột trái (55%): Khu vực Cân & Nhận diện trực tiếp -->
         <div class="col-stack">
@@ -547,6 +590,51 @@ export class LiveStationPage {
   }
 
   _bindEvents() {
+    document.getElementById("btn-toggle-session")?.addEventListener("click", async () => {
+      try {
+        const res = await apiClient.toggleSession(this.activeOrderId || null);
+        if (res?.snapshot) {
+          this.update(res.snapshot, true);
+        }
+        if (res?.action === "started") {
+          this.toast("Đã bắt đầu phiên kiểm định mới!", "success");
+          await this.reloadOrders();
+        } else if (res?.action === "ended") {
+          this.onSessionSummary(res.session_summary);
+        }
+      } catch (e) {
+        this.toast(`Lỗi thao tác phiên: ${e.message}`, "error");
+      }
+    });
+
+    document.getElementById("btn-toggle-free-mode")?.addEventListener("click", async () => {
+      const nextVal = !Boolean(this.lastSnapshot?.free_mode);
+      try {
+        const res = await apiClient.setFreeMode(nextVal);
+        if (res?.snapshot) this.update(res.snapshot, true);
+        this.toast(nextVal ? "Đã bật chế độ tự do (tự động cân không cần mở phiên)" : "Đã tắt chế độ tự do", "info");
+      } catch (e) {
+        this.toast(e.message, "error");
+      }
+    });
+
+    const closeModal = () => {
+      const m = document.getElementById("session-summary-modal");
+      if (m) m.style.display = "none";
+    };
+    document.getElementById("btn-close-session-summary")?.addEventListener("click", closeModal);
+    document.getElementById("btn-summary-ok")?.addEventListener("click", closeModal);
+    document.getElementById("btn-summary-new-session")?.addEventListener("click", async () => {
+      closeModal();
+      try {
+        const res = await apiClient.startSession(this.activeOrderId || null);
+        if (res?.snapshot) this.update(res.snapshot, true);
+        this.toast("Đã mở phiên kiểm định mới!", "success");
+      } catch (e) {
+        this.toast(e.message, "error");
+      }
+    });
+
     document.getElementById("station-order-select")?.addEventListener("change", (e) => {
       this.activeOrderId = e.target.value;
       apiClient.setActiveOrder(this.activeOrderId).catch(() => {});
@@ -765,14 +853,126 @@ export class LiveStationPage {
     });
   }
 
+  _updateSessionBar(snapshot) {
+    if (!snapshot) return;
+    const isActive = Boolean(snapshot.session_active);
+    const freeMode = Boolean(snapshot.free_mode);
+    const wfMode = snapshot.workflow_mode || "AUTO";
+    const stats = snapshot.session_stats || {};
+    const leds = snapshot.leds || {};
+
+    const badge = document.getElementById("session-status-badge");
+    if (badge) {
+      badge.className = isActive ? "badge badge-success" : "badge badge-neutral";
+      badge.textContent = isActive ? "ĐANG MỞ PHIÊN" : "CHƯA MỞ PHIÊN";
+    }
+
+    const wfBadge = document.getElementById("session-workflow-badge");
+    if (wfBadge) {
+      const isManual = wfMode === "MANUAL_TRIGGER";
+      wfBadge.className = isManual ? "badge badge-warning" : "badge badge-info";
+      wfBadge.textContent = isManual ? "Luồng 2: Chủ động (BTN 2)" : "Luồng 1: Tự động";
+    }
+
+    const freeBtn = document.getElementById("btn-toggle-free-mode");
+    if (freeBtn) {
+      freeBtn.className = freeMode ? "btn btn-sm btn-green" : "btn btn-sm btn-outline";
+      freeBtn.textContent = freeMode ? "Chế độ tự do: Bật" : "Chế độ tự do: Tắt";
+    }
+
+    const toggleBtn = document.getElementById("btn-toggle-session");
+    if (toggleBtn) {
+      toggleBtn.className = isActive ? "btn btn-lg btn-primary" : "btn btn-lg btn-green";
+      toggleBtn.textContent = isActive ? "Kết thúc & Tổng kết phiên" : "Bắt đầu phiên (BTN 1)";
+    }
+
+    const metricsEl = document.getElementById("session-live-metrics");
+    if (metricsEl) {
+      if (isActive) {
+        const cnt = Number(stats.items_count || 0);
+        const kg = (Number(stats.total_weight_g || 0) / 1000).toFixed(2);
+        const kcal = Math.round(Number(stats.total_kcal || 0)).toLocaleString("vi-VN");
+        const cost = Number(stats.total_cost_vnd || 0).toLocaleString("vi-VN");
+        metricsEl.textContent = `Phiên hiện tại: ${cnt} món đạt | ${kg} kg | ${kcal} kcal | ${cost} đ`;
+      } else if (freeMode) {
+        metricsEl.textContent = "Đang chạy chế độ tự do trên Web (tự động nhận diện khi đặt vật >= 15g).";
+      } else {
+        metricsEl.textContent = "Chưa mở phiên — Nhấn Bắt đầu phiên (hoặc BTN 1) để cân & tích xanh tự động.";
+      }
+    }
+
+    const setLed = (id, on) => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle("is-on", Boolean(on));
+    };
+    setLed("station-led-status", leds.status);
+    setLed("station-led-success", leds.success);
+    setLed("station-led-alert", leds.alert);
+  }
+
+  onSessionSummary(summary) {
+    if (!summary) return;
+    const modal = document.getElementById("session-summary-modal");
+    const sub = document.getElementById("session-summary-sub");
+    const body = document.getElementById("session-summary-body");
+    if (!modal || !body) return;
+
+    const totalG = Number(summary.total_weight_g || 0);
+    const totalKg = (totalG / 1000).toFixed(2);
+    const totalKcal = Math.round(Number(summary.total_kcal || 0)).toLocaleString("vi-VN");
+    const totalCost = Number(summary.total_cost_vnd || 0).toLocaleString("vi-VN");
+    const itemsCount = Number(summary.items_count || 0);
+    const freshCnt = Number(summary.fresh_count || 0);
+    const warnCnt = Number(summary.warning_count || 0);
+    const rejCnt = Number(summary.rejected_count || 0);
+
+    if (sub) {
+      sub.textContent = `Mã phiên: ${summary.session_id || "—"} | LCD đã chuyển sang chế độ tổng kết 10s`;
+    }
+
+    body.innerHTML = `
+      <div class="summary-kpi-grid">
+        <div class="stat-tile">
+          <div class="stat-tile-label">Số món đã kiểm đạt</div>
+          <div class="stat-tile-value tabular-nums">${itemsCount} món</div>
+          <div class="stat-tile-sub">Tươi: ${freshCnt} | Cảnh báo: ${warnCnt} | Từ chối: ${rejCnt}</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-tile-label">Tổng khối lượng</div>
+          <div class="stat-tile-value tabular-nums">${totalKg} kg</div>
+          <div class="stat-tile-sub tabular-nums">${totalG.toLocaleString("vi-VN")} g</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-tile-label">Tổng năng lượng</div>
+          <div class="stat-tile-value tabular-nums">${totalKcal} kcal</div>
+          <div class="stat-tile-sub">Theo bảng VTN FCT</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-tile-label">Tổng thành tiền</div>
+          <div class="stat-tile-value tabular-nums" style="color:var(--brand);">${totalCost} đ</div>
+          <div class="stat-tile-sub">Đơn giá nhập bếp</div>
+        </div>
+      </div>
+    `;
+    modal.style.display = "flex";
+    this.toast(`Đã tổng kết phiên: ${itemsCount} món (${totalKg} kg — ${totalCost} đ)`, "success");
+  }
+
   update(snapshot, silent = false) {
     if (!snapshot) return;
     this.lastSnapshot = snapshot;
+    if (snapshot.active_order_id && snapshot.active_order_id !== this.activeOrderId) {
+      if (this.orders.some((o) => o.id === snapshot.active_order_id)) {
+        this.activeOrderId = snapshot.active_order_id;
+        this._renderOrderSelector();
+      }
+    }
     const weightG = Number(snapshot.weight_gram || 0);
     if (snapshot.state === "IDLE" && (!snapshot.current_inspection || weightG < 8.0)) {
       this.lastInspectionCode = null;
     }
 
+    this._updateSessionBar(snapshot);
     updateWeightGauge(snapshot);
     updateLiveCameraCard(snapshot);
     updateNutritionTable(snapshot);

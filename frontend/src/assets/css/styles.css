@@ -1076,3 +1076,118 @@ tr.row-matched td {
 .toast.error { border-left-color: #EF4444; }
 .toast.success { border-left-color: #22C55E; }
 .toast.warning { border-left-color: #F59E0B; }
+
+/* Session Control Bar, 3-LED Indicators & Session Summary Modal */
+.session-control-bar {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.session-bar-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.session-bar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.session-metrics-line {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.led-cluster {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.led-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-muted);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.led-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #CBD5E1;
+  border: 1px solid #94A3B8;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.led-dot.led-blue.is-on {
+  background: #2563EB;
+  border-color: #1D4ED8;
+  box-shadow: 0 0 8px rgba(37, 99, 235, 0.75);
+}
+
+.led-dot.led-green.is-on {
+  background: #16A34A;
+  border-color: #15803D;
+  box-shadow: 0 0 8px rgba(22, 163, 74, 0.75);
+}
+
+.led-dot.led-red.is-on {
+  background: #DC2626;
+  border-color: #B91C1C;
+  box-shadow: 0 0 8px rgba(220, 38, 38, 0.8);
+}
+
+.session-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.session-modal-card {
+  width: 100%;
+  max-width: 620px;
+  background: #FFFFFF;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  padding: 24px;
+}
+
+.summary-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 640px) {
+  .summary-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}

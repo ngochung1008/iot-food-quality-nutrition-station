@@ -117,7 +117,7 @@ def test_loadcell_outlier_filter_and_state_hysteresis():
             return {"detected_class": "Egg", "confidence": 0.95, "detections": []}
 
     scale = _DummyScale()
-    sm = NutritionStationStateMachine(scale=scale, camera=_DummyCam(), detector=_DummyDetector(), lcd=None)
+    sm = NutritionStationStateMachine(scale=scale, camera=_DummyCam(), detector=_DummyDetector(), lcd=None, session_active=True)
     assert sm.update() == StationState.STABILIZING.value
 
     # 2 mẫu nhiễu 0g liên tiếp -> vẫn giữ ở STABILIZING
@@ -131,7 +131,7 @@ def test_loadcell_outlier_filter_and_state_hysteresis():
     overlay_history = []
     cam = _DummyCam()
     cam.set_overlay_detections = lambda dets: overlay_history.append(list(dets))
-    sm2 = NutritionStationStateMachine(scale=scale, camera=cam, detector=_DummyDetector(), lcd=None)
+    sm2 = NutritionStationStateMachine(scale=scale, camera=cam, detector=_DummyDetector(), lcd=None, session_active=True)
 
     scale.current_weight = 52.0
     scale.is_stable = False
@@ -1214,7 +1214,7 @@ def test_commercial_quality_guards_and_excel_export():
     sw_scale = _SwapScale()
     sw_cam = _DummyCam()
     sw_lcd = _DummyLCD()
-    sm = NutritionStationStateMachine(scale=sw_scale, camera=sw_cam, detector=_DummyDet(), lcd=sw_lcd)
+    sm = NutritionStationStateMachine(scale=sw_scale, camera=sw_cam, detector=_DummyDet(), lcd=sw_lcd, session_active=True)
     assert sm._last_lcd_state is None
     assert sm._last_lcd_batch is None
     assert sm.update() == StationState.STABILIZING.value
@@ -1464,4 +1464,202 @@ def test_no_duplicate_accumulation_until_scale_returns_to_idle():
         if log1_id:
             client.delete(f"/api/logs/{log1_id}", headers=admin_hdr)
         if log2_id and log2_id != log1_id:
+            client.delete(f"/api/logs/{log2_id}", headers=admin_hdr)
+
+
+def test_physical_panel_two_workflows_and_session_summary():
+    """Kiểm tra 3 nút bấm / 3 LED GPIO, 2 luồng AUTO & MANUAL_TRIGGER, LCD 16x2 và Tổng kết cuối phiên."""
+    from backend.core.constants import StationState
+    from backend.core.events import SHUTDOWN_EVENT
+    from backend.services.station_service import station_service
+    from hardware.gpio_panel import GPIOPanelManager
+
+    # 1. Unit check debounce 250ms & phân biệt nhấn ngắn / giữ lâu trên GPIOPanelManager
+    panel = GPIOPanelManager()
+    events_log: list[str] = []
+    panel._btn_tracker["BTN_SESSION"] = {
+        "pressed": False,
+        "press_start": 0.0,
+        "last_event_ts": -10.0,
+        "long_triggered": False,
+    }
+    assert panel.process_pin_sample("BTN_SESSION", True, now=10.00) is None
+    assert panel.process_pin_sample("BTN_SESSION", False, now=10.10) == "session_toggle"
+    # Dội phím trong vòng < 250ms bị bỏ qua
+    assert panel.process_pin_sample("BTN_SESSION", True, now=10.20) is None
+    assert panel.process_pin_sample("BTN_SESSION", False, now=10.25) is None
+    # Nhấn giữ >= 2.5s kích hoạt tare
+    assert panel.process_pin_sample("BTN_SESSION", True, now=11.00) is None
+    assert panel.process_pin_sample("BTN_SESSION", True, now=13.60) == "tare"
+    assert panel.process_pin_sample("BTN_SESSION", False, now=13.70) is None
+
+    with TestClient(app) as client:
+        admin_hdr = _login(client, "admin", "admin123")
+        chef_hdr = _login(client, "chef", "chef123")
+        recv_hdr = _login(client, "receiver", "receiver123")
+
+        # Tạo thực đơn gồm Pork (300g) & Tomato (200g)
+        r_dish = client.post(
+            "/api/kitchen/dishes",
+            headers=chef_hdr,
+            json={
+                "name_vi": "Món test 2 luồng & Tổng kết phiên",
+                "category": "Món mặn chính",
+                "ingredients": [
+                    {"class_name": "Pork", "grams_per_serving": 300.0},
+                    {"class_name": "Tomato", "grams_per_serving": 200.0},
+                ],
+            },
+        )
+        assert r_dish.status_code == 200, r_dish.text
+        dish_id = r_dish.json()["id"]
+
+        r_ord = client.post(
+            "/api/kitchen/orders",
+            headers=chef_hdr,
+            json={
+                "title": "Phiếu test 3 nút & Phiên kiểm tra",
+                "meal_date": "2026-12-02",
+                "meal_shift": "Bữa trưa",
+                "servings": 1,
+                "dish_ids": [dish_id],
+                "tolerance_percent": 5.0,
+            },
+        )
+        assert r_ord.status_code == 200, r_ord.text
+        order_id = r_ord.json()["id"]
+        pork_item_id = next(i["id"] for i in r_ord.json()["items"] if i["class_name"] == "Pork")
+        tomato_item_id = next(i["id"] for i in r_ord.json()["items"] if i["class_name"] == "Tomato")
+
+        sm = station_service.state_machine
+        assert sm is not None
+        client.post("/api/station/reset", json={"reset_order": False})
+        client.post("/api/station/active-order", json={"order_id": order_id})
+
+        # 2. Khi session_active == False: đặt hàng lên cân không tự động chạy AI hay tích xanh, LCD báo CHUA MO PHIEN
+        if sm.session_active:
+            client.post("/api/station/session/end")
+        client.post("/api/station/simulate/weight", json={"weight_gram": 120.0})
+        sm.update()
+        assert sm.state == StationState.IDLE
+        assert sm.current_inspection is None
+        st_closed = client.get("/api/station/state").json()
+        assert st_closed["session_active"] is False
+        assert st_closed["leds"]["status"] is False
+        lcd_closed = client.get("/api/hardware/status").json()["lcd"]["details"]
+        assert lcd_closed["line1"].startswith("CHUA MO PHIEN")
+        assert "120" in lcd_closed["line2"] and "BAM BTN1" in lcd_closed["line2"]
+
+        client.post("/api/station/simulate/weight", json={"weight_gram": 0.0})
+        sm.update()
+
+        # 3. Nhấn BTN 1 (ngắn) -> Bắt đầu phiên (session_active = True, LED Status sáng)
+        r_btn1_start = client.post(
+            "/api/station/simulate/button",
+            json={"button": "BTN_SESSION", "hold_seconds": 0.1},
+        )
+        assert r_btn1_start.status_code == 200, r_btn1_start.text
+        snap_start = r_btn1_start.json()["snapshot"]
+        assert snap_start["session_active"] is True
+        assert snap_start["leds"]["status"] is True
+
+        # 4. Luồng 1 (AUTO): Đặt 300g Pork -> STABILIZING -> ổn định -> tự động AI + tích xanh + LED Success + LCD
+        client.post("/api/station/simulate/ai", json={"label": "Pork", "quality": "FRESH"})
+        client.post("/api/station/simulate/weight", json={"weight_gram": 300.0})
+        assert sm.update() == StationState.STABILIZING.value
+        sm.scale.is_stable = True
+        assert sm.update() == StationState.CHECKOUT.value
+        assert sm.current_inspection is not None
+        assert sm.current_inspection["workflow_mode"] == "AUTO"
+        assert sm.current_inspection["committed"] is True
+
+        snap_auto = client.get("/api/station/state").json()
+        assert snap_auto["leds"]["success"] is True
+        lcd_auto = client.get("/api/hardware/status").json()["lcd"]["details"]
+        assert "THIT LON" in lcd_auto["line1"]
+        assert "DA TICH XANH!" in lcd_auto["line2"]
+
+        ord_after_1 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
+        pork_done = next(i for i in ord_after_1["items"] if i["id"] == pork_item_id)
+        assert pork_done["status"] == "COMPLETED"
+        log1_id = pork_done["log_id"]
+
+        # Nhấc vật 1 ra -> về IDLE
+        sm.scale.set_simulated_weight(0.0)
+        for _ in range(4):
+            sm.update()
+        assert sm.state == StationState.IDLE
+
+        # 5. Luồng 2 (MANUAL_TRIGGER via BTN 2): Đặt 200g Tomato chưa ổn định (is_stable=False), bấm BTN 2 -> quét & tích xanh ngay
+        client.post("/api/station/simulate/ai", json={"label": "Tomato", "quality": "FRESH"})
+        client.post("/api/station/simulate/weight", json={"weight_gram": 200.0})
+        sm.scale.is_stable = False
+        r_btn2 = client.post(
+            "/api/station/simulate/button",
+            json={"button": "BTN_INSPECT", "hold_seconds": 0.1},
+        )
+        assert r_btn2.status_code == 200, r_btn2.text
+        snap_btn2 = r_btn2.json()["snapshot"]
+        assert snap_btn2["state"] == StationState.CHECKOUT.value
+        assert snap_btn2["workflow_mode"] == "MANUAL_TRIGGER"
+        assert snap_btn2["current_inspection"]["committed"] is True
+        assert snap_btn2["leds"]["success"] is True
+
+        ord_after_2 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
+        tomato_done = next(i for i in ord_after_2["items"] if i["id"] == tomato_item_id)
+        assert tomato_done["status"] == "COMPLETED"
+        assert ord_after_2["status"] == "COMPLETED"
+        log2_id = tomato_done["log_id"]
+
+        # Nhấn giữ BTN 1 >= 2.5s -> Tare nhanh về 0.0g & IDLE
+        r_btn1_tare = client.post(
+            "/api/station/simulate/button",
+            json={"button": "BTN_SESSION", "hold_seconds": 2.6},
+        )
+        assert r_btn1_tare.status_code == 200
+        assert r_btn1_tare.json()["action"] == "tare"
+        assert r_btn1_tare.json()["snapshot"]["state"] == StationState.IDLE.value
+
+        # 6. Nhấn BTN 1 lần nữa -> Kết thúc & Tổng kết phiên (tắt LED Status, LCD hiển thị TONG KET PHIEN)
+        r_btn1_end = client.post(
+            "/api/station/simulate/button",
+            json={"button": "BTN_SESSION", "hold_seconds": 0.1},
+        )
+        assert r_btn1_end.status_code == 200, r_btn1_end.text
+        end_body = r_btn1_end.json()
+        assert end_body["action"] == "session_toggle"
+        summary = end_body["result"]["session_summary"]
+        assert summary["items_count"] == 2
+        assert summary["total_weight_g"] == 500.0
+        assert summary["total_kcal"] > 0
+        assert summary["total_cost_vnd"] > 0
+        assert summary["fresh_count"] == 2
+        assert end_body["snapshot"]["session_active"] is False
+        assert end_body["snapshot"]["leds"]["status"] is False
+
+        lcd_sum1 = client.get("/api/hardware/status").json()["lcd"]["details"]
+        assert lcd_sum1["line1"].startswith("TONG KET PHIEN")
+        assert "2 MON | 0.50kg" in lcd_sum1["line2"]
+        p2_l1, p2_l2 = station_service.lcd.get_summary_lines(1)
+        assert p2_l1.startswith("KCAL:")
+        assert p2_l2.startswith("TIEN:")
+
+        # 7. Nhấn giữ BTN 3 >= 3.0s -> Hiển thị LCD tắt máy & bật SHUTDOWN_EVENT (giả lập an toàn trên Windows)
+        SHUTDOWN_EVENT.clear()
+        r_btn3 = client.post(
+            "/api/station/simulate/button",
+            json={"button": "BTN_POWER", "hold_seconds": 3.2},
+        )
+        assert r_btn3.status_code == 200
+        assert r_btn3.json()["action"] == "shutdown"
+        assert SHUTDOWN_EVENT.is_set() is True
+        assert client.get("/api/hardware/status").json()["lcd"]["details"]["line1"].startswith("DANG TAT MAY...")
+        SHUTDOWN_EVENT.clear()
+
+        # Dọn dẹp
+        client.delete(f"/api/kitchen/orders/{order_id}", headers=chef_hdr)
+        client.delete(f"/api/kitchen/dishes/{dish_id}", headers=chef_hdr)
+        if log1_id:
+            client.delete(f"/api/logs/{log1_id}", headers=admin_hdr)
+        if log2_id:
             client.delete(f"/api/logs/{log2_id}", headers=admin_hdr)

@@ -4,7 +4,7 @@
  * - Kết nối WebSocket real-time từ Raspberry Pi 4.
  * - Tích hợp ngăn kéo Mock thu gọn ở góc dưới bên phải khi MOCK_HARDWARE=True.
  */
-import { mountMockDrawer } from "./components/MockControlBar.js";
+import { mountMockDrawer, updateMockLedPanel } from "./components/MockControlBar.js";
 import { ChefMenuPage } from "./pages/ChefMenuPage.js";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage.js";
 import { HistoryReportsPage } from "./pages/HistoryReportsPage.js";
@@ -160,6 +160,7 @@ async function enterAuthenticatedShell() {
   }
 
   mountMockDrawer(mockDrawerRoot, Boolean(latestSnapshot?.mock_hardware), foodsList, showToast);
+  updateMockLedPanel(latestSnapshot);
 
   await switchPage(tabs[0].key);
 
@@ -170,6 +171,20 @@ async function enterAuthenticatedShell() {
         pages[activePageKey]?.onOrderEvent?.(msg.data?.order || null);
         return;
       }
+      if (msg.event === "system_shutdown") {
+        showToast("Nút nguồn đã kích hoạt tắt máy Raspberry Pi an toàn...", "warning");
+        return;
+      }
+      if (msg.event === "session_summary") {
+        if (msg.data.snapshot) {
+          latestSnapshot = msg.data.snapshot;
+        }
+        updateTopBadges(latestSnapshot);
+        updateMockLedPanel(latestSnapshot);
+        pages[activePageKey]?.update?.(latestSnapshot, false);
+        pages[activePageKey]?.onSessionSummary?.(msg.data.summary);
+        return;
+      }
       if (msg.event === "receipt_committed") {
         latestSnapshot = msg.data.snapshot;
       } else if (msg.event === "telemetry") {
@@ -178,6 +193,7 @@ async function enterAuthenticatedShell() {
         latestSnapshot = msg.data;
       }
       updateTopBadges(latestSnapshot);
+      updateMockLedPanel(latestSnapshot);
       pages[activePageKey]?.update?.(latestSnapshot, msg.event === "telemetry");
     },
     (connected) => {

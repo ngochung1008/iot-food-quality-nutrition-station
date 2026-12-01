@@ -25,11 +25,14 @@ export function renderHardwareStatus(container, hwData) {
   const hx = hwData.hx711 || {};
   const lcd = hwData.lcd || {};
   const ai = hwData.ai || {};
+  const gpioPanel = hwData.gpio_panel || {};
 
   const camD = cam.details || {};
   const hxD = hx.details || {};
   const lcdD = lcd.details || {};
   const aiF = ai.files || {};
+  const gpioPins = gpioPanel.pins || {};
+  const leds = gpioPanel.leds || hwData.leds || {};
 
   container.innerHTML = `
     <div class="card">
@@ -78,6 +81,8 @@ export function renderHardwareStatus(container, hwData) {
           <div style="margin-top:12px; font-size:14px; color:#CBD5E1; text-align:left; line-height:1.7;">
             <div>GPIO 5/6: HX711 24-bit</div>
             <div>I2C-1 (GPIO 2/3): LCD 16x2</div>
+            <div>GPIO ${gpioPins.btn_session ?? 17}/${gpioPins.btn_inspect ?? 27}/${gpioPins.btn_power ?? 22}: 3 Nút bấm</div>
+            <div>GPIO ${gpioPins.led_status ?? 23}/${gpioPins.led_success ?? 24}/${gpioPins.led_alert ?? 25}: 3 Đèn LED</div>
             <div>USB 3.0: Webcam V4L2</div>
             <div>CPU NEON: YOLO26n NCNN</div>
           </div>
@@ -105,6 +110,22 @@ export function renderHardwareStatus(container, hwData) {
               <div>Số lớp mô hình: <strong>${ai.classes_count || 64} loại thực phẩm</strong></div>
               <div>Model files: param=${aiF.param_exists ? "OK" : "MISSING"}, bin=${aiF.bin_exists ? "OK" : "MISSING"}, yaml=${aiF.metadata_exists ? "OK" : "MISSING"}</div>
               <div style="margin-top:4px; color:var(--text-muted);">${ai.message || ""}</div>
+            </div>
+          </div>
+
+          <div class="hw-node ${nodeClass(gpioPanel.status)}">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong>Bảng 3 Nút Bấm &amp; 3 LED (GPIO)</strong>
+              <span class="badge ${badgeClass(gpioPanel.status)}">${gpioPanel.status || "PASS"}</span>
+            </div>
+            <div style="font-size:14.5px; color:var(--text-secondary);">
+              <div>Nút (PUD_UP): <strong>BTN1=GPIO${gpioPins.btn_session ?? 17}</strong>, <strong>BTN2=GPIO${gpioPins.btn_inspect ?? 27}</strong>, <strong>BTN3=GPIO${gpioPins.btn_power ?? 22}</strong></div>
+              <div class="led-cluster" style="margin:6px 0;">
+                <span class="led-pill"><span class="led-dot led-blue ${leds.status ? "is-on" : ""}"></span> Phiên (GPIO${gpioPins.led_status ?? 23})</span>
+                <span class="led-pill"><span class="led-dot led-green ${leds.success ? "is-on" : ""}"></span> Đạt (GPIO${gpioPins.led_success ?? 24})</span>
+                <span class="led-pill"><span class="led-dot led-red ${leds.alert ? "is-on" : ""}"></span> Lỗi (GPIO${gpioPins.led_alert ?? 25})</span>
+              </div>
+              <div style="color:var(--text-muted);">${gpioPanel.message || ""}</div>
             </div>
           </div>
         </div>

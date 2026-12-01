@@ -99,6 +99,14 @@ class Settings:
     lcd_cols: int = int(os.getenv("LCD_COLS", "16"))
     lcd_rows: int = int(os.getenv("LCD_ROWS", "2"))
 
+    # Bảng điều khiển 3 Nút bấm vật lý & 3 Đèn LED (BCM GPIO)
+    btn_session_pin: int = int(os.getenv("BTN_SESSION_PIN", "17"))
+    btn_inspect_pin: int = int(os.getenv("BTN_INSPECT_PIN", "27"))
+    btn_power_pin: int = int(os.getenv("BTN_POWER_PIN", "22"))
+    led_status_pin: int = int(os.getenv("LED_STATUS_PIN", "23"))
+    led_success_pin: int = int(os.getenv("LED_SUCCESS_PIN", "24"))
+    led_alert_pin: int = int(os.getenv("LED_ALERT_PIN", "25"))
+
     # Camera USB
     camera_index: int = int(os.getenv("CAMERA_INDEX", "0"))
     camera_device: str = os.getenv("CAMERA_DEVICE", "/dev/video0").strip()
