@@ -252,7 +252,7 @@ class LoadcellManager:
             time.sleep(0.0001)
             GPIO.output(self.sck_pin, False)
             time.sleep(0.005)
-            logger.warning("[LOADCELL] Đã reset HX711 (SCK HIGH 100µs -> LOW) sau 3 lần Timeout DOUT.")
+            logger.warning("[LOADCELL] Đã reset HX711 (SCK HIGH 100µs -> LOW) sau 5 lần Timeout DOUT.")
         except Exception as exc:
             logger.debug(f"[LOADCELL] Lỗi _reset_hx711(): {exc}")
 
@@ -270,12 +270,17 @@ class LoadcellManager:
             timeout += 0.001
             if timeout > 0.3:
                 self._consecutive_timeouts = getattr(self, "_consecutive_timeouts", 0) + 1
-                if self._consecutive_timeouts >= 3:
+                if self._consecutive_timeouts >= 5:
                     self.last_error = "HX711 không phản hồi (Timeout DOUT > 0.3s)."
-                    self._consecutive_timeouts = 0
-                    self._reset_hx711()
+                    self.scale_online = False
+                    self.is_online = False
+                    if self._consecutive_timeouts % 5 == 0:
+                        self._reset_hx711()
                 raise TimeoutError("HX711 không phản hồi (Timeout DOUT > 0.3s).")
         self._consecutive_timeouts = 0
+        self.last_error = None
+        self.scale_online = True
+        self.is_online = True
 
         t_start = time.perf_counter()
         count = 0
@@ -643,17 +648,27 @@ class LoadcellManager:
             except TimeoutError:
                 now = time.time()
                 with self._lock:
-                    if now - self.last_sample_time > 2.0:
+                    timed_out_long = (
+                        getattr(self, "_consecutive_timeouts", 0) >= 5
+                        or (self.last_sample_time > 0 and (now - self.last_sample_time) > 1.5)
+                    )
+                    if timed_out_long:
                         self.scale_online = False
                         self.is_online = False
                         self.is_stable = False
+                        if not self.last_error:
+                            self.last_error = "HX711 không phản hồi (Timeout DOUT > 0.3s)."
                 time.sleep(0.05)
             except Exception as exc:
                 now = time.time()
                 with self._lock:
-                    if getattr(self, "_consecutive_timeouts", 0) >= 3 or "Timeout DOUT" not in str(exc):
+                    timed_out_long = (
+                        getattr(self, "_consecutive_timeouts", 0) >= 5
+                        or (self.last_sample_time > 0 and (now - self.last_sample_time) > 1.5)
+                    )
+                    if timed_out_long or "Timeout DOUT" not in str(exc):
                         self.last_error = f"Lỗi đọc HX711: {exc}"
-                    if now - self.last_sample_time > 2.0:
+                    if timed_out_long:
                         self.scale_online = False
                         self.is_online = False
                         self.is_stable = False
@@ -727,11 +742,15 @@ class LoadcellManager:
         self.current_weight = weight
 
     def read_filtered_weight(self) -> float:
-        """Đọc giá trị gram đã cache từ luồng nền (không block State Machine)."""
+        """Đọc giá trị gram đã cache từ luồng nền; giữ mẫu hợp lệ gần nhất khi rớt nhịp < 1.5s."""
         with self._lock:
             now = time.time()
-            if not self.mock_mode and (now - self.last_sample_time > 2.0):
+            if not self.mock_mode and (
+                getattr(self, "_consecutive_timeouts", 0) >= 5
+                or (self.last_sample_time > 0 and (now - self.last_sample_time) > 1.5)
+            ):
                 self.scale_online = False
+                self.is_online = False
                 self.is_stable = False
                 return 0.0
             return abs(float(self.current_weight))
@@ -800,7 +819,7 @@ class LoadcellManager:
             err = self.last_error
             last_time = self.last_sample_time
 
-        is_alive = online and (time.time() - last_time <= 2.0 if last_time > 0 else False)
+        is_alive = online and (time.time() - last_time <= 1.5 if last_time > 0 else False)
         if self.mock_mode:
             status = "PASS (MOCK)"
             msg = "Cảm biến HX711 đang chạy giả lập (MOCK_HARDWARE=True)"
@@ -812,7 +831,7 @@ class LoadcellManager:
             msg = "HX711 Online nhưng chưa hiệu chuẩn (thiếu calibration.json)"
         else:
             status = "FAIL"
-            msg = err or "Cân HX711 mất tín hiệu (> 2s không có mẫu mới)"
+            msg = err or "Cân HX711 mất tín hiệu (> 1.5s không có mẫu mới)"
 
         return {
             "status": status,

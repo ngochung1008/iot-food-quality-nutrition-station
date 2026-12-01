@@ -2,11 +2,14 @@
  * Trang Quản Lý Tài Khoản & Phân Quyền RBAC (Chỉ Quản trị viên / Admin).
  */
 import { apiClient, getAuthSession } from "../services/apiClient.js";
+import { paginateList, renderPaginationBar } from "../components/pagination.js";
 
 export class UsersPage {
   constructor(toast) {
     this.toast = toast;
     this.users = [];
+    this.page = 1;
+    this.pageSize = 10;
   }
 
   async mount(rootEl) {
@@ -63,6 +66,7 @@ export class UsersPage {
               <tbody id="users-tbody"></tbody>
             </table>
           </div>
+          <div id="users-pagination"></div>
         </div>
       </div>
     `;
@@ -72,12 +76,26 @@ export class UsersPage {
   }
 
   async loadUsers() {
-    const tbody = document.getElementById("users-tbody");
-    if (!tbody) return;
-    const { user: current } = getAuthSession();
     try {
       this.users = await apiClient.getUsers();
-      tbody.innerHTML = this.users
+      this._renderUsersPage();
+    } catch (e) {
+      this.toast(e.message, "error");
+    }
+  }
+
+  _renderUsersPage() {
+    const tbody = document.getElementById("users-tbody");
+    const pagerEl = document.getElementById("users-pagination");
+    if (!tbody) return;
+    const { user: current } = getAuthSession();
+    const { items, page, total, totalPages } = paginateList(this.users, this.page, this.pageSize);
+    this.page = page;
+
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Chưa có tài khoản nào.</td></tr>`;
+    } else {
+      tbody.innerHTML = items
         .map((u) => {
           const isSelf = current && String(current.id) === String(u.id);
           const roleBadge =
@@ -120,9 +138,18 @@ export class UsersPage {
           await this.loadUsers();
         });
       });
-    } catch (e) {
-      this.toast(e.message, "error");
     }
+
+    renderPaginationBar(pagerEl, {
+      page,
+      totalPages,
+      total,
+      unitLabel: "tài khoản",
+      onPageChange: (nextPage) => {
+        this.page = nextPage;
+        this._renderUsersPage();
+      },
+    });
   }
 
   _bindEvents() {

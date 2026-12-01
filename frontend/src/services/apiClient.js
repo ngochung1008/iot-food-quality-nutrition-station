@@ -213,10 +213,15 @@ export const apiClient = {
 
   getLogs: (params = {}) => {
     const q = new URLSearchParams();
+    if (params.page) q.set("page", params.page);
+    if (params.page_size) q.set("page_size", params.page_size);
     if (params.limit) q.set("limit", params.limit);
+    if (params.search) q.set("search", params.search);
     if (params.date_from) q.set("date_from", params.date_from);
     if (params.date_to) q.set("date_to", params.date_to);
-    if (params.quality_status) q.set("quality_status", params.quality_status);
+    if (params.quality_status && params.quality_status !== "ALL") {
+      q.set("quality_status", params.quality_status);
+    }
     return request(`/api/logs?${q.toString()}`);
   },
   deleteLog: (id) => request(`/api/logs/${id}`, { method: "DELETE" }),

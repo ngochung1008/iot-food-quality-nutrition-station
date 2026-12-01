@@ -6,7 +6,7 @@
 - 3 Đèn LED phi chặn (`LED_STATUS_PIN = 23`, `LED_SUCCESS_PIN = 24`, `LED_ALERT_PIN = 25`):
   - `LED_STATUS` (Xanh dương): Tắt khi chưa mở phiên; sáng liên tục khi đang mở phiên; nhấp nháy nhanh (0.15s) khi STABILIZING / INSPECTING.
   - `LED_SUCCESS` (Xanh lá): Sáng/chớp 2.0 giây khi nhận diện FRESH & tích xanh thành công.
-  - `LED_ALERT` (Đỏ): Sáng/chớp 2.5 giây khi WARNING / REJECTED hoặc sáng liên tục khi mất kết nối HX711 / Camera.
+  - `LED_ALERT` (Đỏ): Chỉ sáng cố định khi mất kết nối cảm biến liên tục (`scale_online == False` / lỗi Camera); cảnh báo nghiệp vụ (`WARNING` / `REJECTED` / cân trống `< 5g`) chớp sáng `2.0 giây` rồi tự tắt.
 - Khi `MOCK_HARDWARE=True`: giả lập đầy đủ trạng thái 3 LED và mô phỏng nhấn 3 nút qua API/Mock Bar.
 """
 
@@ -210,8 +210,8 @@ class GPIOPanelManager:
             self._success_until = max(self._success_until, time.monotonic() + max(0.2, float(duration_sec)))
         self._sync_hardware_leds()
 
-    def trigger_alert_led(self, duration_sec: float = 2.5) -> None:
-        """Bật LED Đỏ trong `duration_sec` giây (mặc định 2.5s) khi WARNING / REJECTED / lỗi."""
+    def trigger_alert_led(self, duration_sec: float = 2.0) -> None:
+        """Bật LED Đỏ trong `duration_sec` giây (mặc định 2.0s) rồi tự tắt cho cảnh báo WARNING / REJECTED / cân trống."""
         with self._lock:
             self._alert_until = max(self._alert_until, time.monotonic() + max(0.2, float(duration_sec)))
         self._sync_hardware_leds()

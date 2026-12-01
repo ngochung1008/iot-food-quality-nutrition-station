@@ -212,7 +212,7 @@ class StationService:
         ok = self.scale.tare(samples=21)
         if not ok:
             if self.gpio_panel:
-                self.gpio_panel.trigger_alert_led(2.5)
+                self.gpio_panel.trigger_alert_led(2.0)
             return {"ok": False, "error": self.scale.last_error or "Tare thất bại."}
         snap = self.state_machine.reset_after_tare()
         if self.gpio_panel:
@@ -344,7 +344,7 @@ class StationService:
                     override_quality=quality_override,
                 )
 
-            if insp.get("committed") and not order_item_id:
+            if insp.get("committed") or getattr(self.state_machine, "_current_load_committed", False):
                 return {"ok": True, "already_committed": True, "receipt": self.state_machine.last_committed_receipt}
 
             if quality_override in {"FRESH", "WARNING", "REJECTED"}:
@@ -436,11 +436,17 @@ class StationService:
 
             insp["committed"] = True
             self.state_machine.last_committed_receipt = receipt
-            self.state_machine.mark_session_committed()
+            self.state_machine.mark_session_committed(
+                weight_g=weight_g,
+                log_id=receipt["id"],
+                order_id=order_id,
+                order_item_id=order_item_id,
+                class_name=nut["class_name"],
+            )
 
             if self.gpio_panel:
                 if quality_st in {"WARNING", "REJECTED"}:
-                    self.gpio_panel.trigger_alert_led(2.5)
+                    self.gpio_panel.trigger_alert_led(2.0)
                 else:
                     self.gpio_panel.trigger_success_led(2.0)
 
@@ -562,9 +568,13 @@ class StationService:
             commit_intake_and_order_item_tx(receipt=receipt)
             insp["committed"] = True
             self.state_machine.last_committed_receipt = receipt
-            self.state_machine.mark_session_committed()
+            self.state_machine.mark_session_committed(
+                weight_g=weight_g,
+                log_id=receipt["id"],
+                class_name=nut["class_name"],
+            )
             if self.gpio_panel:
-                self.gpio_panel.trigger_alert_led(2.5)
+                self.gpio_panel.trigger_alert_led(2.0)
 
             snap = self.state_machine.snapshot()
             self._on_station_event("receipt_committed", {"receipt": receipt, "snapshot": snap})
@@ -669,7 +679,13 @@ class StationService:
         insert_intake_log(receipt)
         insp["committed"] = True
         self.state_machine.last_committed_receipt = receipt
-        self.state_machine.mark_session_committed()
+        self.state_machine.mark_session_committed(
+            weight_g=weight_g,
+            log_id=receipt["id"],
+            order_id=order_id,
+            order_item_id=new_item["id"],
+            class_name=nut["class_name"],
+        )
         self.state_machine.refresh_order_progress(updated_order)
         if self.gpio_panel:
             self.gpio_panel.trigger_success_led(2.0)

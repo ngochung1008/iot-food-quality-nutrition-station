@@ -202,7 +202,7 @@ def test_loadcell_outlier_filter_and_state_hysteresis():
     assert "Tín hiệu cảm biến chưa ổn định" in res_bad_ratio["error"]
     assert mgr_buf.scale_ratio == -392.25
 
-    # 4b. Kiểm tra _reset_hx711() tự động chạy khi Timeout DOUT > 0.3s 3 lần liên tiếp
+    # 4b. Kiểm tra _reset_hx711() và scale_online=False chỉ kích hoạt khi Timeout DOUT > 0.3s 5 lần liên tiếp
     sck_ops: list[tuple[int, bool]] = []
     sleep_ops: list[float] = []
 
@@ -220,23 +220,30 @@ def test_loadcell_outlier_filter_and_state_hysteresis():
     mgr_to.hardware_available = True
     mgr_to.sck_pin = 6
     mgr_to.dt_pin = 5
+    mgr_to.scale_online = True
+    mgr_to.is_online = True
+    mgr_to.last_error = None
     mgr_to._consecutive_timeouts = 0
     orig_gpio2, orig_has2, orig_sleep2 = lc_mod.GPIO, lc_mod.HAS_RPI_GPIO, lc_mod.time.sleep
     try:
         lc_mod.GPIO = _StuckDOUTGPIO
         lc_mod.HAS_RPI_GPIO = True
         lc_mod.time.sleep = lambda s: sleep_ops.append(s)
-        for idx in range(3):
+        for idx in range(5):
             try:
                 mgr_to.read_raw()
                 raise AssertionError("Phải raise TimeoutError")
             except TimeoutError:
-                if idx < 2:
+                if idx < 4:
                     assert sck_ops == []
-        # Sau lần timeout thứ 3 -> đã kéo SCK HIGH 100µs rồi hạ LOW
+                    assert mgr_to.scale_online is True
+                    assert mgr_to.last_error is None
+        # Sau lần timeout thứ 5 -> đánh dấu offline & kéo SCK HIGH 100µs rồi hạ LOW
         assert (6, True) in sck_ops and (6, False) in sck_ops
         assert 0.0001 in sleep_ops
-        assert mgr_to._consecutive_timeouts == 0
+        assert mgr_to._consecutive_timeouts == 5
+        assert mgr_to.scale_online is False
+        assert mgr_to.last_error is not None
     finally:
         lc_mod.GPIO = orig_gpio2
         lc_mod.HAS_RPI_GPIO = orig_has2
@@ -602,7 +609,8 @@ def _run_e2e_test_body():
         assert d1_ord["progress"]["completed"] == 1
         log1_id = next(i["log_id"] for i in d1_ord["items"] if i["id"] == fish_item["id"])
 
-        # 5d. Đặt Tomato tươi 790g (>= 95% của 800g) -> TỰ ĐỘNG TÍCH XANH dòng 2 -> HOÀN THÀNH ĐƠN HÀNG
+        # 5d. Nhấc Fish ra về IDLE rồi đặt Tomato tươi 790g (>= 95% của 800g) -> TỰ ĐỘNG TÍCH XANH dòng 2 -> HOÀN THÀNH ĐƠN HÀNG
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
         client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 790.0})
         client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Tomato", "override_quality": "FRESH"})
         r_ord_done = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr)
@@ -1437,34 +1445,44 @@ def test_no_duplicate_accumulation_until_scale_returns_to_idle():
         assert pork_1["actual_gram"] == 200.0
         log1_id = pork_1["log_id"]
 
-        # 3. KHÔNG nhấc vật ra: ấn /api/station/inspect nhiều lần & dao động sang 203g -> chỉ điều chỉnh thành 203.0g (KHÔNG thành 403.0g)
+        # 3. KHÔNG nhấc vật ra: ấn /api/station/inspect khi cân dao động 199.3g / 203g / 210g -> GIỮ CỨNG 200.0g (không cộng đúp & không trừ lùi)
         r_repeat = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
         assert r_repeat.status_code == 200
-        assert r_repeat.json()["inspection"]["batch_adjusted"] is True
+        assert r_repeat.json()["inspection"]["weight_locked"] is True
+        assert r_repeat.json()["inspection"]["weight_gram"] == 200.0
         ord_repeat = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         assert next(i for i in ord_repeat["items"] if i["id"] == pork_item_id)["actual_gram"] == 200.0
+
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 199.3})
+        r_fluct_down = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
+        assert r_fluct_down.status_code == 200
+        assert r_fluct_down.json()["inspection"]["weight_gram"] == 200.0
+        ord_down = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
+        assert next(i for i in ord_down["items"] if i["id"] == pork_item_id)["actual_gram"] == 200.0
 
         client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 203.0})
         r2 = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
         assert r2.status_code == 200
-        assert r2.json()["inspection"]["batch_adjusted"] is True
+        assert r2.json()["inspection"]["weight_locked"] is True
+        assert r2.json()["inspection"]["weight_gram"] == 200.0
         ord_2 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         pork_2 = next(i for i in ord_2["items"] if i["id"] == pork_item_id)
-        assert pork_2["actual_gram"] == 203.0
+        assert pork_2["actual_gram"] == 200.0
 
-        # Kiểm tra thêm trường hợp dao động > ±5g (203g -> 210g) khi CHECKOUT -> về STABILIZING nhưng KHÔNG reset cờ khóa cộng dồn
+        # Kiểm tra thêm trường hợp dao động > ±5g (203g -> 210g) khi CHECKOUT -> về STABILIZING nhưng KHÔNG mở khóa cộng/trừ
         sm.scale.set_simulated_weight(210.0)
         sm.update()
         assert sm.state == StationState.STABILIZING
         assert sm._batch_accumulated_in_current_load is True
 
-        # Quét lại ở 210g -> chỉ điều chỉnh thành 210.0g (không cộng đúp)
-        client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
+        # Quét lại ở 210g -> vẫn giữ cứng 200.0g trên phiếu (không cộng đúp, không sửa actual_gram)
+        r_210 = client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Pork", "override_quality": "FRESH"})
+        assert r_210.json()["inspection"]["weight_gram"] == 200.0
         ord_2b = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         pork_2b = next(i for i in ord_2b["items"] if i["id"] == pork_item_id)
-        assert pork_2b["actual_gram"] == 210.0
+        assert pork_2b["actual_gram"] == 200.0
 
-        # 4. Nhấc vật ra (0.0g về IDLE trong 3 nhịp) -> reset cờ khóa -> đặt mẻ thứ 2 (150g) -> cộng dồn thành 210 + 150 = 360.0g
+        # 4. Nhấc vật ra (0.0g về IDLE trong 3 nhịp) -> reset cờ khóa -> đặt mẻ thứ 2 (150g) -> cộng dồn thành 200 + 150 = 350.0g
         sm.scale.set_simulated_weight(0.0)
         for _ in range(4):
             sm.update()
@@ -1476,7 +1494,7 @@ def test_no_duplicate_accumulation_until_scale_returns_to_idle():
         assert r3.status_code == 200
         ord_3 = client.get(f"/api/kitchen/orders/{order_id}", headers=recv_hdr).json()
         pork_3 = next(i for i in ord_3["items"] if i["id"] == pork_item_id)
-        assert pork_3["actual_gram"] == 360.0
+        assert pork_3["actual_gram"] == 350.0
         log2_id = pork_3["log_id"]
 
         # Dọn dẹp
@@ -2040,3 +2058,101 @@ def test_segregation_of_duties_and_flow_lock_and_lcd_shutdown():
         # Dọn dẹp
         client.delete(f"/api/kitchen/orders/{oid}", headers=chef_hdr)
         client.delete(f"/api/kitchen/dishes/{d['id']}", headers=chef_hdr)
+
+
+def test_logs_pagination_override_lock_and_hx711_resilience():
+    """Kiểm tra phân trang GET /api/logs, override_food giữ cứng trọng lượng và chịu lỗi HX711 5 nhịp / LED Đỏ 2.0s."""
+    import time as _t
+    import threading
+    from backend.services.station_service import station_service
+    from hardware.gpio_panel import GPIOPanelManager
+    import hardware.loadcell as lc_mod
+
+    # 1. HX711 giữ nguyên last_grams / current_weight & scale_online=True khi trễ < 1.5s & < 5 timeout
+    mgr = object.__new__(lc_mod.LoadcellManager)
+    mgr.mock_mode = False
+    mgr.hardware_available = True
+    mgr._lock = threading.Lock()
+    mgr.last_grams = 245.6
+    mgr.current_weight = 245.6
+    mgr.scale_online = True
+    mgr.is_online = True
+    mgr.is_stable = True
+    mgr.last_error = None
+    mgr._consecutive_timeouts = 4
+    mgr.last_sample_time = _t.time() - 0.8  # < 1.5s
+    assert mgr.read_filtered_weight() == 245.6
+    assert mgr.scale_online is True
+
+    # Quá 1.5s hoặc >= 5 timeouts -> scale_online=False
+    mgr._consecutive_timeouts = 5
+    assert mgr.read_filtered_weight() == 0.0
+    assert mgr.scale_online is False
+
+    # 2. LED Đỏ: cảnh báo nghiệp vụ 2.0s tự tắt; mất kết nối scale_online=False giữ sáng cố định
+    panel = GPIOPanelManager()
+    base_now = _t.monotonic()
+    panel.set_station_context(session_active=True, state="IDLE", hardware_error=False)
+    panel._alert_until = base_now + 2.0
+    assert panel.get_led_states(now=base_now + 0.5)["alert"] is True
+    assert panel.get_led_states(now=base_now + 2.1)["alert"] is False
+    panel.set_station_context(session_active=True, state="IDLE", hardware_error=True)
+    assert panel.get_led_states(now=base_now + 10.0)["alert"] is True
+    panel.set_station_context(session_active=False, state="IDLE", hardware_error=False)
+
+    # 3. API Phân trang /api/logs?page=1&page_size=5 & override_food giữ cứng trọng lượng đã chốt
+    with TestClient(app) as client:
+        chef_hdr = _login(client, "chef", "chef123")
+        recv_hdr = _login(client, "receiver", "receiver123")
+
+        # Tạo 6 bản ghi độc lập để kiểm chứng phân trang page_size=5 -> 2 trang
+        created_ids: list[str] = []
+        client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+        client.post("/api/station/active-order", headers=recv_hdr, json={"order_id": None})
+        for idx in range(6):
+            client.post("/api/station/reset", headers=recv_hdr, json={"reset_order": False})
+            client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 100.0 + idx})
+            client.post("/api/station/inspect", headers=recv_hdr, json={"override_label": "Tomato", "override_quality": "FRESH"})
+            r_c = client.post("/api/station/commit", headers=recv_hdr, json={"confirmed_by": "test_pagination"})
+            assert r_c.status_code == 200
+            created_ids.append(r_c.json()["receipt"]["id"])
+
+        # Trên lượt cuối cùng (105.0g Tomato đã chốt), thử dao động xuống 104.2g rồi override_food -> vẫn giữ cứng 105.0g và cập nhật nhãn trên log
+        last_log_id = created_ids[-1]
+        client.post("/api/station/simulate/weight", headers=recv_hdr, json={"weight_gram": 104.2})
+        r_ovr = client.post("/api/station/override-food", headers=recv_hdr, json={"class_name": "Pork"})
+        assert r_ovr.status_code == 200
+        assert r_ovr.json()["inspection"]["weight_gram"] == 105.0
+
+        r_p1 = client.get("/api/logs?page=1&page_size=5", headers=chef_hdr)
+        assert r_p1.status_code == 200
+        d_p1 = r_p1.json()
+        for key in ("items", "total", "page", "page_size", "total_pages"):
+            assert key in d_p1
+        assert d_p1["page"] == 1
+        assert d_p1["page_size"] == 5
+        assert d_p1["total"] >= 6
+        assert d_p1["total_pages"] >= 2
+        assert len(d_p1["items"]) == 5
+
+        updated_last = next((it for it in d_p1["items"] if it["id"] == last_log_id), None)
+        assert updated_last is not None
+        assert updated_last["class_name"] == "Pork"
+        assert updated_last["weight_gram"] == 105.0
+
+        r_p2 = client.get("/api/logs?page=2&page_size=5", headers=chef_hdr)
+        assert r_p2.status_code == 200
+        assert r_p2.json()["page"] == 2
+        assert len(r_p2.json()["items"]) >= 1
+
+        # Bộ lọc tìm kiếm & trạng thái ALL
+        r_search = client.get("/api/logs?page=1&page_size=5&search=Pork&quality_status=ALL", headers=chef_hdr)
+        assert r_search.status_code == 200
+        assert any(it["id"] == last_log_id for it in r_search.json()["items"])
+
+        # Dọn dẹp
+        sm = station_service.state_machine
+        if sm and sm.session_active:
+            client.post("/api/station/session/end", headers=recv_hdr)
+        for lid in created_ids:
+            client.delete(f"/api/logs/{lid}", headers=chef_hdr)

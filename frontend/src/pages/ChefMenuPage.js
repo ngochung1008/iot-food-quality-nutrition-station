@@ -4,6 +4,7 @@
  * - Quản lý & tạo mới Món ăn chuẩn chỉ sử dụng 64 nguyên liệu từ YOLO26n dataset.
  */
 import { apiClient, getAuthSession } from "../services/apiClient.js";
+import { paginateList, renderPaginationBar } from "../components/pagination.js";
 
 export class ChefMenuPage {
   constructor(toast) {
@@ -13,6 +14,12 @@ export class ChefMenuPage {
     this.orders = [];
     this.selectedDishIds = new Set();
     this.newDishIngredients = [{ class_name: "Fish", grams_per_serving: 150 }];
+    this.dishSearch = "";
+    this.dishPage = 1;
+    this.dishPageSize = 12;
+    this.orderSearch = "";
+    this.orderPage = 1;
+    this.orderPageSize = 12;
   }
 
   async mount(rootEl) {
@@ -61,12 +68,16 @@ export class ChefMenuPage {
               </div>
             </div>
 
-            <div style="font-size:14.5px; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">
-              Chọn món ăn cho thực đơn:
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+              <span style="font-size:14.5px; font-weight:700; color:var(--text-secondary);">
+                Chọn món ăn cho thực đơn:
+              </span>
+              <input id="chef-dish-search" class="input" style="min-height:34px; width:230px;" placeholder="Tìm món ăn / nguyên liệu..." />
             </div>
-            <div id="chef-dish-picker" style="max-height:280px; overflow-y:auto; border:1px solid var(--border-light); border-radius:var(--radius); padding:8px; display:flex; flex-direction:column; gap:6px;">
+            <div id="chef-dish-picker" style="max-height:320px; overflow-y:auto; border:1px solid var(--border-light); border-radius:var(--radius); padding:8px; display:flex; flex-direction:column; gap:6px;">
               Đang tải danh sách món ăn...
             </div>
+            <div id="chef-dish-pagination"></div>
           </div>
 
           <!-- Bảng tổng hợp Calo & Checklist nguyên liệu chuẩn bị -->
@@ -125,7 +136,10 @@ export class ChefMenuPage {
         <div class="card">
           <div class="card-head">
             <h3 class="card-title">Trạng Thái Các Phiếu Yêu Cầu Nguyên Liệu Tại Trạm Cân</h3>
-            <button id="btn-refresh-orders" class="btn btn-sm btn-outline" type="button">Làm mới</button>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <input id="chef-order-search" class="input" style="min-height:34px; width:220px;" placeholder="Tìm mã phiếu / tên kế hoạch..." />
+              <button id="btn-refresh-orders" class="btn btn-sm btn-outline" type="button">Làm mới</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
@@ -142,6 +156,7 @@ export class ChefMenuPage {
               <tbody id="chef-orders-tbody"></tbody>
             </table>
           </div>
+          <div id="chef-orders-pagination"></div>
         </div>
 
         <!-- Phần 3: Tạo mới Món ăn chuẩn từ 64 nguyên liệu trong Dataset -->
@@ -202,61 +217,92 @@ export class ChefMenuPage {
 
   _renderDishPicker() {
     const picker = document.getElementById("chef-dish-picker");
+    const pagerEl = document.getElementById("chef-dish-pagination");
     if (!picker) return;
     const { user } = getAuthSession();
     const canManage = Boolean(user && (user.role === "ADMIN" || user.role === "CHEF"));
+    const q = this.dishSearch.trim().toLowerCase();
+    const filtered = q
+      ? this.dishes.filter(
+          (d) =>
+            String(d.name_vi || "").toLowerCase().includes(q) ||
+            d.ingredients.some(
+              (i) =>
+                String(i.vietnamese_name || "").toLowerCase().includes(q) ||
+                String(i.class_name || "").toLowerCase().includes(q)
+            )
+        )
+      : this.dishes;
 
-    picker.innerHTML = this.dishes
-      .map((d) => {
-        const checked = this.selectedDishIds.has(d.id) ? "checked" : "";
-        const ingText = d.ingredients.map((i) => `${i.vietnamese_name} (${i.grams_per_serving}g)`).join(", ");
-        const delDishBtn = canManage
-          ? `<button type="button" class="btn btn-sm btn-outline btn-del-dish" data-dish-id="${d.id}" data-dish-name="${d.name_vi}" style="min-height:30px; padding:2px 8px; color:var(--danger); border-color:#FCA5A5;">Xóa</button>`
-          : "";
-        return `
-          <label style="display:flex; align-items:flex-start; gap:10px; padding:8px 10px; border-radius:6px; border:1px solid var(--border-light); cursor:pointer; background:${checked ? "var(--bg-green-soft)" : "#fff"};">
-            <input type="checkbox" class="dish-chk" value="${d.id}" ${checked} style="margin-top:3px; width:18px; height:18px;" />
-            <div style="flex:1; min-width:0;">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                <strong style="font-size:16px;">${d.name_vi}</strong>
-                <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-                  <span class="badge badge-neutral">${d.per_serving.energy_kcal} kcal/suất</span>
-                  ${delDishBtn}
+    const { items, page, total, totalPages } = paginateList(filtered, this.dishPage, this.dishPageSize);
+    this.dishPage = page;
+
+    if (!items.length) {
+      picker.innerHTML = `<div style="text-align:center; color:var(--text-muted); padding:16px;">Không có món ăn phù hợp.</div>`;
+    } else {
+      picker.innerHTML = items
+        .map((d) => {
+          const checked = this.selectedDishIds.has(d.id) ? "checked" : "";
+          const ingText = d.ingredients.map((i) => `${i.vietnamese_name} (${i.grams_per_serving}g)`).join(", ");
+          const delDishBtn = canManage
+            ? `<button type="button" class="btn btn-sm btn-outline btn-del-dish" data-dish-id="${d.id}" data-dish-name="${d.name_vi}" style="min-height:30px; padding:2px 8px; color:var(--danger); border-color:#FCA5A5;">Xóa</button>`
+            : "";
+          return `
+            <label style="display:flex; align-items:flex-start; gap:10px; padding:8px 10px; border-radius:6px; border:1px solid var(--border-light); cursor:pointer; background:${checked ? "var(--bg-green-soft)" : "#fff"};">
+              <input type="checkbox" class="dish-chk" value="${d.id}" ${checked} style="margin-top:3px; width:18px; height:18px;" />
+              <div style="flex:1; min-width:0;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong style="font-size:16px;">${d.name_vi}</strong>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    <span class="badge badge-neutral">${d.per_serving.energy_kcal} kcal/suất</span>
+                    ${delDishBtn}
+                  </div>
                 </div>
+                <div style="font-size:14px; color:var(--text-muted); margin-top:2px;">${ingText}</div>
               </div>
-              <div style="font-size:14px; color:var(--text-muted); margin-top:2px;">${ingText}</div>
-            </div>
-          </label>
-        `;
-      })
-      .join("");
+            </label>
+          `;
+        })
+        .join("");
 
-    picker.querySelectorAll(".dish-chk").forEach((chk) => {
-      chk.addEventListener("change", () => {
-        const id = Number(chk.value);
-        if (chk.checked) this.selectedDishIds.add(id);
-        else this.selectedDishIds.delete(id);
+      picker.querySelectorAll(".dish-chk").forEach((chk) => {
+        chk.addEventListener("change", () => {
+          const id = Number(chk.value);
+          if (chk.checked) this.selectedDishIds.add(id);
+          else this.selectedDishIds.delete(id);
+          this._renderDishPicker();
+          this._recalcMealPlan();
+        });
+      });
+
+      picker.querySelectorAll(".btn-del-dish").forEach((btn) => {
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const dishId = Number(btn.dataset.dishId);
+          const dishName = btn.dataset.dishName || `#${dishId}`;
+          if (!window.confirm(`Xác nhận xóa món ăn chuẩn "${dishName}" khỏi thực đơn?`)) return;
+          try {
+            await apiClient.deleteDish(dishId);
+            this.selectedDishIds.delete(dishId);
+            this.toast(`Đã xóa món "${dishName}".`, "success");
+            await this.loadData();
+          } catch (err) {
+            this.toast(err.message, "error");
+          }
+        });
+      });
+    }
+
+    renderPaginationBar(pagerEl, {
+      page,
+      totalPages,
+      total,
+      unitLabel: "món",
+      onPageChange: (nextPage) => {
+        this.dishPage = nextPage;
         this._renderDishPicker();
-        this._recalcMealPlan();
-      });
-    });
-
-    picker.querySelectorAll(".btn-del-dish").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const dishId = Number(btn.dataset.dishId);
-        const dishName = btn.dataset.dishName || `#${dishId}`;
-        if (!window.confirm(`Xác nhận xóa món ăn chuẩn "${dishName}" khỏi thực đơn?`)) return;
-        try {
-          await apiClient.deleteDish(dishId);
-          this.selectedDishIds.delete(dishId);
-          this.toast(`Đã xóa món "${dishName}".`, "success");
-          await this.loadData();
-        } catch (err) {
-          this.toast(err.message, "error");
-        }
-      });
+      },
     });
   }
 
@@ -328,59 +374,84 @@ export class ChefMenuPage {
 
   _renderOrdersTable() {
     const tbody = document.getElementById("chef-orders-tbody");
+    const pagerEl = document.getElementById("chef-orders-pagination");
     if (!tbody) return;
-    if (!this.orders.length) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Chưa có phiếu yêu cầu nào.</td></tr>`;
-      return;
-    }
-    const { user } = getAuthSession();
-    const canManage = Boolean(user && (user.role === "ADMIN" || user.role === "CHEF"));
+    const q = this.orderSearch.trim().toLowerCase();
+    const filtered = q
+      ? this.orders.filter(
+          (o) =>
+            String(o.order_code || "").toLowerCase().includes(q) ||
+            String(o.title || "").toLowerCase().includes(q) ||
+            String(o.meal_shift || "").toLowerCase().includes(q)
+        )
+      : this.orders;
 
-    tbody.innerHTML = this.orders
-      .map((o) => {
-        const stBadge =
-          o.status === "COMPLETED"
-            ? `<span class="badge badge-success">HOÀN THÀNH ĐƠN HÀNG</span>`
-            : o.status === "IN_PROGRESS"
-            ? `<span class="badge badge-warning">ĐANG CÂN ĐỐI CHIẾU</span>`
-            : `<span class="badge badge-info">CHỜ TIẾP NHẬN</span>`;
-        const delBtn = canManage
-          ? `<button type="button" class="btn btn-sm btn-danger btn-del-order" data-order-id="${o.id}" data-order-code="${o.order_code}" style="min-height:32px; padding:4px 10px;">Xóa</button>`
-          : "";
-        return `
-          <tr>
-            <td class="tabular-nums"><strong>${o.order_code}</strong></td>
-            <td><strong>${o.title}</strong><br><span style="font-size:14px; color:var(--text-muted);">${o.meal_date} | ${o.meal_shift}</span></td>
-            <td class="tabular-nums">${o.servings} suất</td>
-            <td class="tabular-nums">${Math.round(o.total_kcal).toLocaleString("vi-VN")} kcal</td>
-            <td>
-              <div style="font-size:14px; font-weight:700;">${o.progress.completed} / ${o.progress.total} nguyên liệu (${o.progress.percent}%)</div>
-              <div class="progress-track" style="width:140px;"><div class="progress-fill" style="width:${o.progress.percent}%;"></div></div>
-            </td>
-            <td>
-              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                ${stBadge}
-                ${delBtn}
-              </div>
-            </td>
-          </tr>
-        `;
-      })
-      .join("");
+    const { items, page, total, totalPages } = paginateList(filtered, this.orderPage, this.orderPageSize);
+    this.orderPage = page;
 
-    tbody.querySelectorAll(".btn-del-order").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const orderId = btn.dataset.orderId;
-        const orderCode = btn.dataset.orderCode || orderId;
-        if (!window.confirm(`Xác nhận xóa phiếu yêu cầu nguyên liệu "${orderCode}"?`)) return;
-        try {
-          await apiClient.deleteOrder(orderId);
-          this.toast(`Đã xóa phiếu ${orderCode}.`, "success");
-          await this.loadData();
-        } catch (err) {
-          this.toast(err.message, "error");
-        }
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Chưa có phiếu yêu cầu phù hợp.</td></tr>`;
+    } else {
+      const { user } = getAuthSession();
+      const canManage = Boolean(user && (user.role === "ADMIN" || user.role === "CHEF"));
+
+      tbody.innerHTML = items
+        .map((o) => {
+          const stBadge =
+            o.status === "COMPLETED"
+              ? `<span class="badge badge-success">HOÀN THÀNH ĐƠN HÀNG</span>`
+              : o.status === "IN_PROGRESS"
+              ? `<span class="badge badge-warning">ĐANG CÂN ĐỐI CHIẾU</span>`
+              : `<span class="badge badge-info">CHỜ TIẾP NHẬN</span>`;
+          const delBtn = canManage
+            ? `<button type="button" class="btn btn-sm btn-danger btn-del-order" data-order-id="${o.id}" data-order-code="${o.order_code}" style="min-height:32px; padding:4px 10px;">Xóa</button>`
+            : "";
+          return `
+            <tr>
+              <td class="tabular-nums"><strong>${o.order_code}</strong></td>
+              <td><strong>${o.title}</strong><br><span style="font-size:14px; color:var(--text-muted);">${o.meal_date} | ${o.meal_shift}</span></td>
+              <td class="tabular-nums">${o.servings} suất</td>
+              <td class="tabular-nums">${Math.round(o.total_kcal).toLocaleString("vi-VN")} kcal</td>
+              <td>
+                <div style="font-size:14px; font-weight:700;">${o.progress.completed} / ${o.progress.total} nguyên liệu (${o.progress.percent}%)</div>
+                <div class="progress-track" style="width:140px;"><div class="progress-fill" style="width:${o.progress.percent}%;"></div></div>
+              </td>
+              <td>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  ${stBadge}
+                  ${delBtn}
+                </div>
+              </td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      tbody.querySelectorAll(".btn-del-order").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const orderId = btn.dataset.orderId;
+          const orderCode = btn.dataset.orderCode || orderId;
+          if (!window.confirm(`Xác nhận xóa phiếu yêu cầu nguyên liệu "${orderCode}"?`)) return;
+          try {
+            await apiClient.deleteOrder(orderId);
+            this.toast(`Đã xóa phiếu ${orderCode}.`, "success");
+            await this.loadData();
+          } catch (err) {
+            this.toast(err.message, "error");
+          }
+        });
       });
+    }
+
+    renderPaginationBar(pagerEl, {
+      page,
+      totalPages,
+      total,
+      unitLabel: "phiếu",
+      onPageChange: (nextPage) => {
+        this.orderPage = nextPage;
+        this._renderOrdersTable();
+      },
     });
   }
 
@@ -424,6 +495,16 @@ export class ChefMenuPage {
   }
 
   _bindEvents() {
+    document.getElementById("chef-dish-search")?.addEventListener("input", (e) => {
+      this.dishSearch = e.target.value || "";
+      this.dishPage = 1;
+      this._renderDishPicker();
+    });
+    document.getElementById("chef-order-search")?.addEventListener("input", (e) => {
+      this.orderSearch = e.target.value || "";
+      this.orderPage = 1;
+      this._renderOrdersTable();
+    });
     document.getElementById("plan-servings")?.addEventListener("input", () => this._recalcMealPlan());
     document.getElementById("plan-target-kcal")?.addEventListener("input", () => this._recalcMealPlan());
     document.getElementById("plan-tolerance")?.addEventListener("input", () => this._recalcMealPlan());

@@ -1453,13 +1453,105 @@ def adjust_current_batch_item_tx(
         return _hydrate_order(conn, order_row)
 
 
-def list_intake_logs(
-    limit: int = 100,
+def update_intake_log_label(
+    log_id: str,
+    class_name: str,
+    food_name_vi: str,
+    food_group: str,
+    edible_gram: float,
+    nutrition_actual: dict[str, Any],
+    total_price_vnd: int,
+    quality_status: str | None = None,
+    override_note: str = "",
+) -> dict[str, Any] | None:
+    """Cập nhật nhãn thực phẩm & dinh dưỡng trên intake_logs khi ghi đè thủ công, giữ nguyên weight_gram và phiếu."""
+    with get_db_conn() as conn:
+        log_row = conn.execute("SELECT * FROM intake_logs WHERE id = ?", (log_id,)).fetchone()
+        if not log_row:
+            return None
+
+        old_q = str(log_row["quality_status"] or "FRESH").upper()
+        new_q = str(quality_status or old_q).upper()
+        was_accepted = old_q != "REJECTED"
+        now_accepted = new_q != "REJECTED"
+
+        old_kcal = float(log_row["energy_kcal"] or 0.0) if was_accepted else 0.0
+        old_p = float(log_row["protein_g"] or 0.0) if was_accepted else 0.0
+        old_f = float(log_row["fat_g"] or 0.0) if was_accepted else 0.0
+        old_c = float(log_row["carbohydrate_g"] or 0.0) if was_accepted else 0.0
+        old_fib = float(log_row["fiber_g"] or 0.0) if was_accepted else 0.0
+
+        new_kcal = float(nutrition_actual.get("energy_kcal", 0.0))
+        new_p = float(nutrition_actual.get("protein_g", 0.0))
+        new_f = float(nutrition_actual.get("fat_g", 0.0))
+        new_c = float(nutrition_actual.get("carbohydrate_g", 0.0))
+        new_fib = float(nutrition_actual.get("fiber_g", 0.0))
+
+        diff_kcal = (new_kcal if now_accepted else 0.0) - old_kcal
+        diff_p = (new_p if now_accepted else 0.0) - old_p
+        diff_f = (new_f if now_accepted else 0.0) - old_f
+        diff_c = (new_c if now_accepted else 0.0) - old_c
+        diff_fib = (new_fib if now_accepted else 0.0) - old_fib
+
+        existing_note = str(log_row["note"] or "").strip()
+        final_note = existing_note
+        if override_note and override_note not in existing_note:
+            final_note = f"{existing_note} | {override_note}" if existing_note else override_note
+
+        conn.execute(
+            """
+            UPDATE intake_logs
+            SET class_name = ?, food_name_vi = ?, food_group = ?, edible_gram = ?,
+                quality_status = ?, energy_kcal = ?, protein_g = ?, fat_g = ?,
+                carbohydrate_g = ?, fiber_g = ?, calcium_mg = ?, iron_mg = ?,
+                vitamin_c_mg = ?, total_price_vnd = ?, note = ?
+            WHERE id = ?
+            """,
+            (
+                class_name,
+                food_name_vi,
+                food_group,
+                round(float(edible_gram), 1),
+                new_q,
+                new_kcal,
+                new_p,
+                new_f,
+                new_c,
+                new_fib,
+                float(nutrition_actual.get("calcium_mg", 0.0)),
+                float(nutrition_actual.get("iron_mg", 0.0)),
+                float(nutrition_actual.get("vitamin_c_mg", 0.0)),
+                int(total_price_vnd),
+                final_note,
+                log_id,
+            ),
+        )
+
+        conn.execute(
+            """
+            UPDATE daily_nutrition_analytics
+            SET total_kcal = MAX(0.0, ROUND(total_kcal + ?, 1)),
+                total_protein_g = MAX(0.0, ROUND(total_protein_g + ?, 1)),
+                total_fat_g = MAX(0.0, ROUND(total_fat_g + ?, 1)),
+                total_carb_g = MAX(0.0, ROUND(total_carb_g + ?, 1)),
+                total_fiber_g = MAX(0.0, ROUND(total_fiber_g + ?, 1))
+            WHERE date = ?
+            """,
+            (diff_kcal, diff_p, diff_f, diff_c, diff_fib, log_row["local_date"]),
+        )
+
+        updated = conn.execute("SELECT * FROM intake_logs WHERE id = ?", (log_id,)).fetchone()
+        return dict(updated) if updated else None
+
+
+def _build_logs_filter_clause(
+    *,
+    search: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     quality_status: str | None = None,
-) -> list[dict[str, Any]]:
-    sql = "SELECT * FROM intake_logs WHERE 1=1"
+) -> tuple[str, list[Any]]:
+    sql = " WHERE 1=1"
     params: list[Any] = []
     if date_from:
         sql += " AND local_date >= ?"
@@ -1467,14 +1559,72 @@ def list_intake_logs(
     if date_to:
         sql += " AND local_date <= ?"
         params.append(date_to)
-    if quality_status:
+    q_norm = (quality_status or "").strip().upper()
+    if q_norm and q_norm != "ALL":
         sql += " AND quality_status = ?"
-        params.append(quality_status.upper())
-    sql += " ORDER BY timestamp DESC LIMIT ?"
+        params.append(q_norm)
+    s_norm = (search or "").strip().lower()
+    if s_norm:
+        like_val = f"%{s_norm}%"
+        sql += " AND (LOWER(class_name) LIKE ? OR LOWER(food_name_vi) LIKE ? OR LOWER(batch_code) LIKE ?)"
+        params.extend([like_val, like_val, like_val])
+    return sql, params
+
+
+def list_intake_logs(
+    limit: int = 100,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    quality_status: str | None = None,
+    search: str | None = None,
+) -> list[dict[str, Any]]:
+    where_sql, params = _build_logs_filter_clause(
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        quality_status=quality_status,
+    )
+    sql = f"SELECT * FROM intake_logs{where_sql} ORDER BY timestamp DESC LIMIT ?"
     params.append(limit)
     with get_db_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
+
+
+def list_intake_logs_paginated(
+    page: int = 1,
+    page_size: int = 10,
+    search: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    quality_status: str | None = None,
+) -> dict[str, Any]:
+    """Lấy danh sách nhật ký nhập kho có phân trang chuẩn {items, total, page, page_size, total_pages}."""
+    safe_page = max(1, int(page))
+    safe_size = max(1, int(page_size))
+    where_sql, params = _build_logs_filter_clause(
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        quality_status=quality_status,
+    )
+    with get_db_conn() as conn:
+        total = int(
+            conn.execute(f"SELECT COUNT(*) AS cnt FROM intake_logs{where_sql}", params).fetchone()["cnt"]
+        )
+        total_pages = max(1, (total + safe_size - 1) // safe_size)
+        offset = (safe_page - 1) * safe_size
+        rows = conn.execute(
+            f"SELECT * FROM intake_logs{where_sql} ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+            [*params, safe_size, offset],
+        ).fetchall()
+    return {
+        "items": [dict(r) for r in rows],
+        "total": total,
+        "page": safe_page,
+        "page_size": safe_size,
+        "total_pages": total_pages,
+    }
 
 
 def delete_intake_log(log_id: str) -> bool:

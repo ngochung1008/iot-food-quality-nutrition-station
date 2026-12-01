@@ -14,6 +14,7 @@ from backend.database.crud import (
     get_procurement_order,
     list_procurement_orders,
     local_today_str,
+    update_intake_log_label,
     utc_now_iso,
 )
 from backend.services.nutrition_service import calculate_nutrition
@@ -399,12 +400,34 @@ class NutritionStationStateMachine:
         self._emit("state_change", snap)
         return snap
 
-    def mark_session_committed(self) -> None:
-        """Đánh dấu phiên đặt vật hiện tại đã ghi nhận vào phiếu/CSDL đúng 1 lần cho tới khi về IDLE."""
+    def mark_session_committed(
+        self,
+        *,
+        weight_g: float | None = None,
+        log_id: str | None = None,
+        order_id: str | None = None,
+        order_item_id: str | None = None,
+        class_name: str | None = None,
+    ) -> None:
+        """Đánh dấu lượt đặt vật hiện tại đã ghi nhận vào phiếu/CSDL và khóa cứng khối lượng tới khi về IDLE."""
         with self._lock:
             self._session_committed = True
+            self._current_load_committed = True
+            if log_id:
+                self._current_load_log_id = log_id
+            if order_id:
+                self._active_batch_order_id = order_id
+            if order_item_id:
+                self._active_batch_item_id = order_item_id
+            if class_name:
+                self._active_batch_class = class_name
+            if weight_g is not None and float(weight_g) > 0:
+                self._active_batch_weight_g = round(float(weight_g), 1)
+            elif self.current_inspection is not None and self._active_batch_weight_g <= 0:
+                self._active_batch_weight_g = round(float(self.current_inspection.get("weight_gram") or 0.0), 1)
             if self.current_inspection is not None:
                 self.current_inspection["committed"] = True
+                self.current_inspection["weight_locked"] = True
                 if self.session_active:
                     self.record_session_entry(self.current_inspection)
 
@@ -710,6 +733,13 @@ class NutritionStationStateMachine:
             self._emit("inspection_result", self.snapshot())
             return warn_result
 
+        # Khóa cứng khối lượng đầu tiên nếu lượt cân hiện tại đã chốt (chưa nhấc về IDLE < 8.0g)
+        with self._lock:
+            load_locked = bool(self._current_load_committed and self._active_batch_weight_g > 0.0)
+            locked_w = float(self._active_batch_weight_g)
+        if load_locked:
+            w = locked_w
+
         if wf_mode == "MANUAL_TRIGGER" and not self.session_active:
             self.start_session()
 
@@ -852,6 +882,7 @@ class NutritionStationStateMachine:
             "nutrition": nutrition,
             "committed": False,
             "batch_adjusted": False,
+            "weight_locked": load_locked,
             "manual_empty": bool(weight_gram is None and w < settings.idle_weight_g),
         }
 
@@ -871,97 +902,97 @@ class NutritionStationStateMachine:
             active_batch_class = self._active_batch_class
             active_batch_weight_g = self._active_batch_weight_g
 
-        # Chỉ tự động cộng dồn / TÍCH XANH 1 lần cho mỗi lượt đặt vật (tới khi về IDLE);
-        # nếu vật chưa được nhấc ra khỏi cân (_batch_accumulated_in_current_load == True) thì chỉ điều chỉnh phần delta_gram.
+        # Khóa cứng khối lượng đã chốt của lượt đặt hàng hiện tại cho tới khi cân về IDLE (< 8.0g):
+        # tuyệt đối không cộng thêm hoặc trừ bớt delta_gram; nếu ghi đè nhãn khác thì chỉ cập nhật nhãn trên intake_logs.
         auto_checked = False
         just_checked_new = False
         updated_order_data: dict[str, Any] | None = None
         min_w_for_auto = 5.0 if wf_mode == "MANUAL_TRIGGER" else settings.detect_weight_g
         allowed_auto_qualities = {"FRESH", "WARNING"} if wf_mode == "MANUAL_TRIGGER" else {"FRESH"}
         valid_detected_food = nutrition["class_name"].strip().lower() != "unknown"
-        if (
+        same_active_class = bool(
+            active_batch_class and active_batch_class.lower() == nutrition["class_name"].lower()
+        )
+        if batch_accumulated:
+            if (
+                valid_detected_food
+                and override_label is not None
+                and not same_active_class
+                and active_batch_log_id
+            ):
+                try:
+                    updated_log = update_intake_log_label(
+                        log_id=active_batch_log_id,
+                        class_name=nutrition["class_name"],
+                        food_name_vi=nutrition.get("vietnamese_name", detected_class),
+                        food_group=nutrition.get("food_group", "Khác"),
+                        edible_gram=float(nutrition.get("edible_gram", 0.0)),
+                        nutrition_actual=act,
+                        total_price_vnd=int(nutrition.get("total_price_vnd", 0)),
+                        quality_status=quality.get("status", "FRESH"),
+                        override_note=override_note or f"Thủ công xác nhận ({nutrition.get('vietnamese_name', detected_class)})",
+                    )
+                    with self._lock:
+                        self._active_batch_class = nutrition["class_name"]
+                        if (
+                            updated_log is not None
+                            and self.last_committed_receipt is not None
+                            and self.last_committed_receipt.get("id") == active_batch_log_id
+                        ):
+                            self.last_committed_receipt = updated_log
+                except Exception as exc:
+                    logger.warning(f"[STATE] Lỗi cập nhật nhãn trên intake_logs: {exc}")
+            inspection_result["committed"] = True
+            inspection_result["batch_adjusted"] = False
+            inspection_result["weight_locked"] = True
+            auto_checked = True
+        elif (
             target_order_id
             and valid_detected_food
             and w >= min_w_for_auto
             and quality.get("status") in allowed_auto_qualities
+            and not already_committed_in_session
         ):
             from backend.services.station_service import station_service
 
             order = get_procurement_order(target_order_id)
-            same_active_class = bool(
-                active_batch_class and active_batch_class.lower() == nutrition["class_name"].lower()
-            )
-            if batch_accumulated and (same_active_class or override_label is None):
-                if (
-                    active_batch_log_id
-                    and active_batch_order_id == target_order_id
-                    and active_batch_item_id
-                ):
-                    cur_item = next(
-                        (it for it in (order["items"] if order else []) if it["id"] == active_batch_item_id),
-                        None,
-                    )
-                    should_adjust = cur_item is not None and cur_item.get("status") != "COMPLETED"
-                    delta_gram = round(round(w, 1) - float(active_batch_weight_g), 1)
-                    if should_adjust and abs(delta_gram) >= 0.1:
-                        try:
-                            adj_res = station_service.adjust_current_batch_item(
-                                log_id=active_batch_log_id,
-                                order_id=target_order_id,
-                                order_item_id=active_batch_item_id,
-                                delta_gram=delta_gram,
-                                inspection=inspection_result,
-                            )
-                            updated_order_data = adj_res.get("order")
-                            inspection_result["batch_adjusted"] = True
-                            with self._lock:
-                                self._active_batch_weight_g = round(w, 1)
-                        except Exception as exc:
-                            logger.warning(f"[STATE] Lỗi điều chỉnh delta_gram mẻ hiện tại: {exc}")
-                    else:
-                        inspection_result["committed"] = True
-                        inspection_result["batch_adjusted"] = True
-                auto_checked = True
-            elif (not already_committed_in_session) or (
-                override_label is not None and (not batch_accumulated or not same_active_class)
-            ):
-                if order and order.get("status") in {"PENDING", "IN_PROGRESS"}:
-                    matched_item = next(
-                        (
-                            it
-                            for it in order["items"]
-                            if it["status"] != "COMPLETED"
-                            and (
-                                it["status"] in {"PENDING", "PARTIAL"}
-                                or float(it.get("actual_gram") or 0.0) < float(it.get("min_acceptable_gram") or 0.0)
-                            )
-                            and it["class_name"].lower() == nutrition["class_name"].lower()
-                        ),
-                        None,
-                    )
-                    if matched_item is not None:
-                        try:
-                            commit_res = station_service.commit_current_inspection(
-                                order_id=target_order_id,
-                                order_item_id=matched_item["id"],
-                                confirmed_by="Trạm cân AI (Tự động đối chiếu)",
-                                note="Tự động đối chiếu & cộng dồn tại trạm",
-                                accumulate=True,
-                                allow_partial=True,
-                            )
-                            auto_checked = True
-                            just_checked_new = True
-                            updated_order_data = commit_res.get("order")
-                            with self._lock:
-                                self._session_committed = True
-                                self._current_load_committed = True
-                                self._current_load_log_id = (commit_res.get("receipt") or {}).get("id")
-                                self._active_batch_order_id = target_order_id
-                                self._active_batch_item_id = matched_item["id"]
-                                self._active_batch_class = nutrition["class_name"]
-                                self._active_batch_weight_g = round(w, 1)
-                        except Exception as exc:
-                            logger.warning(f"[STATE] Auto đối chiếu bỏ qua: {exc}")
+            if order and order.get("status") in {"PENDING", "IN_PROGRESS"}:
+                matched_item = next(
+                    (
+                        it
+                        for it in order["items"]
+                        if it["status"] != "COMPLETED"
+                        and (
+                            it["status"] in {"PENDING", "PARTIAL"}
+                            or float(it.get("actual_gram") or 0.0) < float(it.get("min_acceptable_gram") or 0.0)
+                        )
+                        and it["class_name"].lower() == nutrition["class_name"].lower()
+                    ),
+                    None,
+                )
+                if matched_item is not None:
+                    try:
+                        commit_res = station_service.commit_current_inspection(
+                            order_id=target_order_id,
+                            order_item_id=matched_item["id"],
+                            confirmed_by="Trạm cân AI (Tự động đối chiếu)",
+                            note="Tự động đối chiếu & cộng dồn tại trạm",
+                            accumulate=True,
+                            allow_partial=True,
+                        )
+                        auto_checked = True
+                        just_checked_new = True
+                        updated_order_data = commit_res.get("order")
+                        with self._lock:
+                            self._session_committed = True
+                            self._current_load_committed = True
+                            self._current_load_log_id = (commit_res.get("receipt") or {}).get("id")
+                            self._active_batch_order_id = target_order_id
+                            self._active_batch_item_id = matched_item["id"]
+                            self._active_batch_class = nutrition["class_name"]
+                            self._active_batch_weight_g = round(w, 1)
+                    except Exception as exc:
+                        logger.warning(f"[STATE] Auto đối chiếu bỏ qua: {exc}")
 
         if (
             (not batch_accumulated)
@@ -980,6 +1011,8 @@ class NutritionStationStateMachine:
                 self._session_committed = True
                 self._current_load_committed = True
                 self._current_load_log_id = (commit_res.get("receipt") or {}).get("id")
+                self._active_batch_class = nutrition["class_name"]
+                self._active_batch_weight_g = round(w, 1)
 
         if updated_order_data is not None:
             self.refresh_order_progress(updated_order_data)
@@ -994,9 +1027,9 @@ class NutritionStationStateMachine:
             with self._lock:
                 self._sync_gpio_context_locked()
             if q_final == "REJECTED":
-                self.gpio_panel.trigger_alert_led(2.5)
+                self.gpio_panel.trigger_alert_led(2.0)
             elif q_final == "WARNING" and not (just_checked_new or auto_checked or inspection_result.get("committed")):
-                self.gpio_panel.trigger_alert_led(2.5)
+                self.gpio_panel.trigger_alert_led(2.0)
             elif q_final in {"FRESH", "WARNING"} and (
                 just_checked_new or auto_checked or inspection_result.get("committed") or not target_order_id
             ):
@@ -1028,47 +1061,75 @@ class NutritionStationStateMachine:
         return inspection_result
 
     def override_current_food(self, class_name: str, weight_gram: float | None = None) -> dict[str, Any] | None:
-        """Cho phép đầu bếp chọn lại tên thực phẩm trước khi chốt đơn/lưu phiếu, lưu vết AI gốc."""
+        """Cho phép chọn lại tên thực phẩm cho lượt cân hiện tại; giữ cứng weight_gram nếu lượt cân đã chốt."""
         with self._lock:
-            w = float(weight_gram if weight_gram is not None else self.scale.current_weight)
-            if self.current_inspection is None:
-                return self.run_inspection(
-                    weight_gram=w,
-                    override_label=class_name,
-                    override_quality="FRESH",
-                    workflow_mode="MANUAL_TRIGGER",
-                )
-
-            orig_cls = self.current_inspection.get("ai_origin_class") or self.current_inspection.get("detected_class", "Unknown")
-            orig_conf = float(self.current_inspection.get("ai_origin_confidence") or self.current_inspection.get("confidence", 0.0))
-            nutrition = calculate_nutrition(class_name, w)
-            quality = assess_food_quality(class_name, 1.0, [])
-            act = nutrition.get("actual", {})
-            self.current_inspection["ai_origin_class"] = orig_cls
-            self.current_inspection["ai_origin_confidence"] = round(orig_conf, 3)
-            self.current_inspection["manual_overridden"] = True
-            self.current_inspection["override_note"] = (
-                f"Thủ công xác nhận (AI gốc: {orig_cls} {round(orig_conf * 100):.0f}%)"
+            has_insp = self.current_inspection is not None
+            load_locked = bool(self._current_load_committed and self._active_batch_weight_g > 0.0)
+            w = float(
+                self._active_batch_weight_g
+                if load_locked
+                else (weight_gram if weight_gram is not None else self.scale.current_weight)
             )
-            self.current_inspection["detected_class"] = class_name
-            self.current_inspection["food_name_en"] = nutrition.get("class_name", class_name)
-            self.current_inspection["food_name_vi"] = nutrition.get("vietnamese_name", class_name)
-            self.current_inspection["confidence"] = 1.0
-            self.current_inspection["confidence_percent"] = 100.0
-            self.current_inspection["weight_gram"] = round(w, 1)
-            self.current_inspection["weight_g"] = round(w, 1)
-            self.current_inspection["unit_price_per_kg"] = int(nutrition.get("unit_price_per_kg", 0))
-            self.current_inspection["total_price_vnd"] = int(nutrition.get("total_price_vnd", 0))
-            self.current_inspection["calories"] = float(act.get("energy_kcal", 0.0))
-            self.current_inspection["protein"] = float(act.get("protein_g", 0.0))
-            self.current_inspection["lipid"] = float(act.get("fat_g", 0.0))
-            self.current_inspection["carb"] = float(act.get("carbohydrate_g", 0.0))
-            self.current_inspection["quality_status"] = quality.get("status", "FRESH")
-            self.current_inspection["nutrition"] = nutrition
-            self.current_inspection["quality"] = quality
-            self.current_inspection["committed"] = False
-            self.record_session_entry(self.current_inspection)
-            snap = self.snapshot()
+            if not has_insp:
+                pass
+            else:
+                orig_cls = self.current_inspection.get("ai_origin_class") or self.current_inspection.get("detected_class", "Unknown")
+                orig_conf = float(self.current_inspection.get("ai_origin_confidence") or self.current_inspection.get("confidence", 0.0))
+                nutrition = calculate_nutrition(class_name, w)
+                quality = assess_food_quality(class_name, 1.0, [])
+                act = nutrition.get("actual", {})
+                override_note = f"Thủ công xác nhận (AI gốc: {orig_cls} {round(orig_conf * 100):.0f}%)"
+                self.current_inspection["ai_origin_class"] = orig_cls
+                self.current_inspection["ai_origin_confidence"] = round(orig_conf, 3)
+                self.current_inspection["manual_overridden"] = True
+                self.current_inspection["override_note"] = override_note
+                self.current_inspection["detected_class"] = class_name
+                self.current_inspection["food_name_en"] = nutrition.get("class_name", class_name)
+                self.current_inspection["food_name_vi"] = nutrition.get("vietnamese_name", class_name)
+                self.current_inspection["confidence"] = 1.0
+                self.current_inspection["confidence_percent"] = 100.0
+                self.current_inspection["weight_gram"] = round(w, 1)
+                self.current_inspection["weight_g"] = round(w, 1)
+                self.current_inspection["unit_price_per_kg"] = int(nutrition.get("unit_price_per_kg", 0))
+                self.current_inspection["total_price_vnd"] = int(nutrition.get("total_price_vnd", 0))
+                self.current_inspection["calories"] = float(act.get("energy_kcal", 0.0))
+                self.current_inspection["protein"] = float(act.get("protein_g", 0.0))
+                self.current_inspection["lipid"] = float(act.get("fat_g", 0.0))
+                self.current_inspection["carb"] = float(act.get("carbohydrate_g", 0.0))
+                self.current_inspection["quality_status"] = quality.get("status", "FRESH")
+                self.current_inspection["nutrition"] = nutrition
+                self.current_inspection["quality"] = quality
+                self.current_inspection["committed"] = bool(load_locked)
+                self.current_inspection["weight_locked"] = bool(load_locked)
+                locked_log_id = self._current_load_log_id if load_locked else None
+                if load_locked:
+                    self._active_batch_class = nutrition.get("class_name", class_name)
+                self.record_session_entry(self.current_inspection)
+                result_insp = self.current_inspection
 
+        if not has_insp:
+            return self.run_inspection(
+                weight_gram=w,
+                override_label=class_name,
+                override_quality="FRESH",
+                workflow_mode="MANUAL_TRIGGER",
+            )
+
+        if load_locked and locked_log_id:
+            updated_log = update_intake_log_label(
+                log_id=locked_log_id,
+                class_name=nutrition.get("class_name", class_name),
+                food_name_vi=nutrition.get("vietnamese_name", class_name),
+                food_group=nutrition.get("food_group", "Khác"),
+                edible_gram=float(nutrition.get("edible_gram", 0.0)),
+                nutrition_actual=act,
+                total_price_vnd=int(nutrition.get("total_price_vnd", 0)),
+                quality_status=quality.get("status", "FRESH"),
+                override_note=override_note,
+            )
+            if updated_log is not None and self.last_committed_receipt and self.last_committed_receipt.get("id") == locked_log_id:
+                self.last_committed_receipt = updated_log
+
+        snap = self.snapshot()
         self._emit("inspection_result", snap)
-        return self.current_inspection
+        return result_insp
