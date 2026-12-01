@@ -85,9 +85,9 @@ def run_button_poll_loop(
     print("-" * 72)
 
     button_defs = [
-        ("BTN_POWER", "BTN 1 (GPIO 22 - Nguon - Test)", btn_power_pin, led_alert_pin),
-        ("BTN_SESSION", "BTN 2 (GPIO 17 - Phien / Tare)", btn_session_pin, led_status_pin),
-        ("BTN_INSPECT", "BTN 3 (GPIO 27 - Quet AI ngay)", btn_inspect_pin, led_success_pin),
+        ("BTN_POWER", f"BTN 1 (GPIO {btn_power_pin} - Nguon - Test)", btn_power_pin, led_alert_pin),
+        ("BTN_SESSION", f"BTN 2 (GPIO {btn_session_pin} - Phien / Tare)", btn_session_pin, led_status_pin),
+        ("BTN_INSPECT", f"BTN 3 (GPIO {btn_inspect_pin} - Quet AI ngay)", btn_inspect_pin, led_success_pin),
     ]
 
     print("Trang thai muc logic ban dau (PUD_UP: mac dinh HIGH=1, nhan xuong GND = LOW=0):")

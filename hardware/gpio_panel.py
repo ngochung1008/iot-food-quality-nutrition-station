@@ -1,8 +1,8 @@
 """Driver điều khiển bảng 3 Nút bấm vật lý & 3 Đèn LED trạng thái (BCM GPIO) trên Raspberry Pi 4.
 
-- Nút 1 (`BTN_POWER_PIN = 22`): Nhấn giữ >= 3.0s để hiển thị LCD, đặt `SHUTDOWN_EVENT` và tắt máy Pi an toàn.
-- Nút 2 (`BTN_SESSION_PIN = 17`): Nhấn ngắn (< 2.5s) để Bắt đầu / Kết thúc phiên; giữ >= 2.5s để Tare nhanh.
-- Nút 3 (`BTN_INSPECT_PIN = 27`): Nhấn để chụp ảnh & nhận diện AI ngay lập tức (Luồng 2 - Chủ động).
+- Nút 1 (`BTN_POWER_PIN = 27`, Pin 13): Nhấn giữ >= 3.0s để hiển thị LCD, đặt `SHUTDOWN_EVENT` và tắt máy Pi an toàn.
+- Nút 2 (`BTN_SESSION_PIN = 17`, Pin 11): Nhấn ngắn (< 2.5s) để Bắt đầu / Kết thúc phiên; giữ >= 2.5s để Tare nhanh.
+- Nút 3 (`BTN_INSPECT_PIN = 22`, Pin 15): Nhấn để chụp ảnh & nhận diện AI ngay lập tức (Luồng 2 - Chủ động).
 - 3 Đèn LED phi chặn (`LED_STATUS_PIN = 23`, `LED_SUCCESS_PIN = 24`, `LED_ALERT_PIN = 25`):
   - `LED_STATUS` (Xanh dương): Tắt khi chưa mở phiên; sáng liên tục khi đang mở phiên; nhấp nháy nhanh (0.15s) khi STABILIZING / INSPECTING.
   - `LED_SUCCESS` (Xanh lá): Sáng/chớp 2.0 giây khi nhận diện FRESH & tích xanh thành công.

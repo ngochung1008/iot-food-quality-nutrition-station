@@ -1487,8 +1487,15 @@ def test_physical_panel_two_workflows_and_session_summary():
     from backend.services.station_service import station_service
     from hardware.gpio_panel import GPIOPanelManager
 
-    # 1. Unit check debounce 250ms & phân biệt nhấn ngắn / giữ lâu trên GPIOPanelManager
+    # 1. Unit check debounce 250ms, đúng ánh xạ BCM GPIO (BTN1=27, BTN2=17, BTN3=22) & phân biệt nhấn ngắn / giữ lâu
     panel = GPIOPanelManager()
+    pins_cfg = panel.get_status()["pins"]
+    assert pins_cfg["btn_power"] == 27
+    assert pins_cfg["btn_session"] == 17
+    assert pins_cfg["btn_inspect"] == 22
+    assert pins_cfg["led_status"] == 23
+    assert pins_cfg["led_success"] == 24
+    assert pins_cfg["led_alert"] == 25
     events_log: list[str] = []
     panel._btn_tracker["BTN_SESSION"] = {
         "pressed": False,
@@ -1612,7 +1619,7 @@ def test_physical_panel_two_workflows_and_session_summary():
             sm.update()
         assert sm.state == StationState.IDLE
 
-        # 5. Luồng 2 (MANUAL_TRIGGER via BTN 3 - GPIO 27): Đặt 200g Tomato chưa ổn định (is_stable=False), bấm BTN 3 -> quét & tích xanh ngay
+        # 5. Luồng 2 (MANUAL_TRIGGER via BTN 3 - GPIO 22): Đặt 200g Tomato chưa ổn định (is_stable=False), bấm BTN 3 -> quét & tích xanh ngay
         client.post("/api/station/simulate/ai", json={"label": "Tomato", "quality": "FRESH"})
         client.post("/api/station/simulate/weight", json={"weight_gram": 200.0})
         sm.scale.is_stable = False
@@ -1667,7 +1674,7 @@ def test_physical_panel_two_workflows_and_session_summary():
         assert p2_l1.startswith("KCAL:")
         assert p2_l2.startswith("TIEN:")
 
-        # 7. Nhấn giữ BTN 1 (GPIO 22) >= 3.0s -> Hiển thị LCD tắt máy & bật SHUTDOWN_EVENT (giả lập an toàn trên Windows)
+        # 7. Nhấn giữ BTN 1 (GPIO 27) >= 3.0s -> Hiển thị LCD tắt máy & bật SHUTDOWN_EVENT (giả lập an toàn trên Windows)
         SHUTDOWN_EVENT.clear()
         r_btn1_pwr = client.post(
             "/api/station/simulate/button",
@@ -1752,7 +1759,7 @@ def test_flow2_manual_trigger_auto_session_warning_and_empty_guard():
         lcd_empty = client.get("/api/hardware/status").json()["lcd"]["details"]
         assert lcd_empty["line1"].startswith("DAT HANG LEN CAN")
 
-        # 2. Chưa bấm BTN 2 (session_active == False, active_order_id == None): đặt 300g Pork và nhấn BTN 3 (GPIO 27)
+        # 2. Chưa bấm BTN 2 (session_active == False, active_order_id == None): đặt 300g Pork và nhấn BTN 3 (GPIO 22)
         client.post("/api/station/simulate/ai", json={"label": "Pork", "quality": "FRESH"})
         client.post("/api/station/simulate/weight", json={"weight_gram": 300.0})
         r_btn3 = client.post(
