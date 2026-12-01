@@ -52,7 +52,7 @@ export class LiveStationPage {
             </button>
           </div>
           <div id="session-live-metrics" class="session-metrics-line tabular-nums">
-            Chưa mở phiên — Nhấn Bắt đầu phiên (hoặc BTN 1) để cân &amp; tích xanh tự động.
+            Chưa mở phiên — Bấm Bắt đầu phiên (BTN 2) hoặc Nhận diện ngay (BTN 3).
           </div>
         </div>
 
@@ -63,7 +63,7 @@ export class LiveStationPage {
             <span class="led-pill"><span id="station-led-alert" class="led-dot led-red"></span> LED Cảnh báo</span>
           </div>
           <button id="btn-toggle-session" class="btn btn-lg btn-green" type="button">
-            Bắt đầu phiên (BTN 1)
+            Bắt đầu phiên (BTN 2)
           </button>
         </div>
       </div>
@@ -571,6 +571,10 @@ export class LiveStationPage {
     }
   }
 
+  async loadOrders() {
+    return this.reloadOrders();
+  }
+
   async reloadOrders() {
     try {
       this.orders = await apiClient.getOrders();
@@ -795,11 +799,14 @@ export class LiveStationPage {
 
     const triggerRescan = async () => {
       try {
-        const res = await apiClient.inspectNow();
+        if (this.activeOrderId && this.lastSnapshot?.active_order_id !== this.activeOrderId) {
+          await apiClient.setActiveOrder(this.activeOrderId);
+        }
+        const res = await apiClient.inspectNow({ workflow_mode: "MANUAL_TRIGGER" });
         if (res.snapshot) {
           this.update(res.snapshot);
         }
-        await this.reloadOrders();
+        await this.loadOrders();
       } catch (e) {
         this.toast(`Lỗi nhận diện AI: ${e.message}`, "error");
       }
@@ -871,7 +878,7 @@ export class LiveStationPage {
     if (wfBadge) {
       const isManual = wfMode === "MANUAL_TRIGGER";
       wfBadge.className = isManual ? "badge badge-warning" : "badge badge-info";
-      wfBadge.textContent = isManual ? "Luồng 2: Chủ động (BTN 2)" : "Luồng 1: Tự động";
+      wfBadge.textContent = isManual ? "Luồng 2: Chủ động (BTN 3)" : "Luồng 1: Tự động";
     }
 
     const freeBtn = document.getElementById("btn-toggle-free-mode");
@@ -883,7 +890,7 @@ export class LiveStationPage {
     const toggleBtn = document.getElementById("btn-toggle-session");
     if (toggleBtn) {
       toggleBtn.className = isActive ? "btn btn-lg btn-primary" : "btn btn-lg btn-green";
-      toggleBtn.textContent = isActive ? "Kết thúc & Tổng kết phiên" : "Bắt đầu phiên (BTN 1)";
+      toggleBtn.textContent = isActive ? "Kết thúc & Tổng kết phiên" : "Bắt đầu phiên (BTN 2)";
     }
 
     const metricsEl = document.getElementById("session-live-metrics");
@@ -897,7 +904,7 @@ export class LiveStationPage {
       } else if (freeMode) {
         metricsEl.textContent = "Đang chạy chế độ tự do trên Web (tự động nhận diện khi đặt vật >= 15g).";
       } else {
-        metricsEl.textContent = "Chưa mở phiên — Nhấn Bắt đầu phiên (hoặc BTN 1) để cân & tích xanh tự động.";
+        metricsEl.textContent = "Chưa mở phiên — Bấm Bắt đầu phiên (BTN 2) hoặc Nhận diện ngay (BTN 3).";
       }
     }
 

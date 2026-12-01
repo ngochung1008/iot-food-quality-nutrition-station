@@ -173,7 +173,7 @@ export function updateWeightGauge(snapshot) {
     if (st === "IDLE" && (!insp || g < 8.0)) {
       stateBar.className = "pos-state-bar is-idle";
       if (!snapshot.session_active && !snapshot.free_mode) {
-        stateText.textContent = "Chưa mở phiên — Bấm Bắt đầu phiên (BTN 1) hoặc Nhận diện ngay (BTN 2)";
+        stateText.textContent = "Chưa mở phiên — Bấm Bắt đầu phiên (BTN 2) hoặc Nhận diện ngay (BTN 3)";
       } else {
         stateText.textContent = "Đang mở phiên — Đặt thực phẩm lên đĩa cân (tối thiểu 15g)";
       }

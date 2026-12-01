@@ -200,12 +200,12 @@ class StationService:
         logger.info("[STATION] Đã dừng hệ thống và giải phóng phần cứng.")
 
     def toggle_session(self, order_id: str | None = None) -> dict[str, Any]:
-        """Bắt đầu hoặc Kết thúc & Tổng kết phiên kiểm tra (gọi từ BTN 1 hoặc Web)."""
+        """Bắt đầu hoặc Kết thúc & Tổng kết phiên kiểm tra (gọi từ BTN 2 hoặc Web)."""
         assert self.state_machine
         return self.state_machine.toggle_session(order_id=order_id)
 
     def tare_from_hardware(self) -> dict[str, Any]:
-        """Thực hiện Tare nhanh về 0.0g khi giữ nút BTN 1 >= 2.5s."""
+        """Thực hiện Tare nhanh về 0.0g khi giữ nút BTN 2 >= 2.5s."""
         assert self.scale and self.state_machine
         ok = self.scale.tare(samples=21)
         if not ok:
@@ -222,7 +222,7 @@ class StationService:
         override_label: str | None = None,
         override_quality: str | None = None,
     ) -> dict[str, Any]:
-        """Chạy nhận diện AI tức thì bỏ qua chờ ổn định 0.8s (Luồng 2 - BTN 2 / Web)."""
+        """Chạy nhận diện AI tức thì bỏ qua chờ ổn định 0.8s (Luồng 2 - BTN 3 / Web)."""
         assert self.state_machine
         return self.state_machine.run_inspection(
             override_label=override_label,
@@ -231,7 +231,7 @@ class StationService:
         )
 
     def handle_hardware_shutdown(self) -> dict[str, Any]:
-        """Xử lý tắt máy Raspberry Pi an toàn khi nhấn giữ nút BTN 3 >= 3.0s."""
+        """Xử lý tắt máy Raspberry Pi an toàn khi nhấn giữ nút BTN 1 >= 3.0s."""
         self._on_station_event("system_shutdown", {"mock_hardware": settings.mock_hardware, "ts": time.time()})
         if self.gpio_panel:
             return self.gpio_panel.execute_safe_shutdown()

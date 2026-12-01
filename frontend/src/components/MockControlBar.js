@@ -76,10 +76,10 @@ export function mountMockDrawer(rootEl, isMockMode, foodsList = [], onToast) {
             <span class="led-pill"><span id="mock-led-alert" class="led-dot led-red"></span> LED Cảnh báo</span>
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-            <button id="mock-btn-session" class="btn btn-sm btn-outline" type="button">BTN1: Phiên</button>
-            <button id="mock-btn-tare" class="btn btn-sm btn-outline" type="button">BTN1 giữ: Tare</button>
-            <button id="mock-btn-inspect" class="btn btn-sm btn-primary" type="button">BTN2: Quét AI</button>
-            <button id="mock-btn-power" class="btn btn-sm btn-danger" type="button">BTN3 giữ: Tắt Pi</button>
+            <button id="mock-btn-power" class="btn btn-sm btn-danger" type="button">BTN1 giữ: Tắt Pi</button>
+            <button id="mock-btn-session" class="btn btn-sm btn-outline" type="button">BTN2: Phiên</button>
+            <button id="mock-btn-tare" class="btn btn-sm btn-outline" type="button">BTN2 giữ: Tare</button>
+            <button id="mock-btn-inspect" class="btn btn-sm btn-primary" type="button">BTN3: Quét AI</button>
           </div>
         </div>
       </div>
@@ -152,8 +152,8 @@ export function mountMockDrawer(rootEl, isMockMode, foodsList = [], onToast) {
       }
     });
   };
-  bindSimBtn("mock-btn-session", "BTN_SESSION", 0.1, "Đã nhấn giả lập BTN 1 (Bắt đầu / Kết thúc phiên)");
-  bindSimBtn("mock-btn-tare", "BTN_SESSION", 2.6, "Đã giữ BTN 1 (>= 2.5s): Tare về 0.0g");
-  bindSimBtn("mock-btn-inspect", "BTN_INSPECT", 0.1, "Đã nhấn BTN 2: Nhận diện AI tức thì");
-  bindSimBtn("mock-btn-power", "BTN_POWER", 3.2, "Đã giữ BTN 3 (>= 3.0s): Kích hoạt tắt máy an toàn (Mock)");
+  bindSimBtn("mock-btn-power", "BTN_POWER", 3.2, "Đã giữ BTN 1 (>= 3.0s, GPIO 22): Kích hoạt tắt máy an toàn (Mock)");
+  bindSimBtn("mock-btn-session", "BTN_SESSION", 0.1, "Đã nhấn giả lập BTN 2 (GPIO 17): Bắt đầu / Kết thúc phiên");
+  bindSimBtn("mock-btn-tare", "BTN_SESSION", 2.6, "Đã giữ BTN 2 (>= 2.5s, GPIO 17): Tare về 0.0g");
+  bindSimBtn("mock-btn-inspect", "BTN_INSPECT", 0.1, "Đã nhấn BTN 3 (GPIO 27): Nhận diện AI tức thì");
 }

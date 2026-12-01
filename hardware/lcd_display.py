@@ -329,9 +329,9 @@ class LCDDisplayManager:
         elif not session_active:
             l1 = "CHUA MO PHIEN"
             if grams >= 5.0:
-                l2 = self._fit_weight_tag(grams, "| BAM BTN1")
+                l2 = self._fit_weight_tag(grams, "| BAM BTN2")
             else:
-                l2 = "BAM BTN1 BAT DAU"
+                l2 = "BAM BTN2 BAT DAU"
         elif st == "IDLE":
             l1 = f"PHIEN: {order_progress}" if order_progress else "PHIEN: TU DO"
             if grams >= 1.0:

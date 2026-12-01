@@ -85,9 +85,9 @@ def run_button_poll_loop(
     print("-" * 72)
 
     button_defs = [
-        ("BTN_SESSION", "BTN 1 (Phien / Giu >= 2.5s Tare)", btn_session_pin, led_status_pin),
-        ("BTN_INSPECT", "BTN 2 (Quet AI ngay)", btn_inspect_pin, led_success_pin),
-        ("BTN_POWER", "BTN 3 (Nut Nguon - Test an toan)", btn_power_pin, led_alert_pin),
+        ("BTN_POWER", "BTN 1 (GPIO 22 - Nguon - Test)", btn_power_pin, led_alert_pin),
+        ("BTN_SESSION", "BTN 2 (GPIO 17 - Phien / Tare)", btn_session_pin, led_status_pin),
+        ("BTN_INSPECT", "BTN 3 (GPIO 27 - Quet AI ngay)", btn_inspect_pin, led_success_pin),
     ]
 
     print("Trang thai muc logic ban dau (PUD_UP: mac dinh HIGH=1, nhan xuong GND = LOW=0):")
@@ -144,14 +144,14 @@ def run_button_poll_loop(
                         if key == "BTN_SESSION" and held >= BTN_SESSION_HOLD_SEC:
                             st["long_triggered"] = True
                             st["last_event_ts"] = now
-                            print(f"[OK] Nhan Giu >= 2.5s (Tare) | BTN 1 (GPIO {pin}) -> Bat LED_STATUS 1s")
+                            print(f"[OK] Nhan Giu >= 2.5s (Tare) | BTN 2 (GPIO {pin} - Phien/Tare) -> Bat LED_STATUS 1s")
                             led_until[feedback_led] = now + LED_FEEDBACK_SEC
                         elif key == "BTN_POWER" and held >= BTN_POWER_HOLD_SEC:
                             st["long_triggered"] = True
                             st["last_event_ts"] = now
                             print(
-                                f"[OK] Nhan BTN 3 (Nut Nguon - Giu >= 3.0s - Chi test, KHONG tat may) "
-                                f"| GPIO {pin} -> Bat LED_ALERT 1s"
+                                f"[OK] Nhan BTN 1 (GPIO {pin} - Nguon - Giu >= 3.0s - Chi test, KHONG tat may) "
+                                f"-> Bat LED_ALERT 1s"
                             )
                             led_until[feedback_led] = now + LED_FEEDBACK_SEC
             else:
@@ -161,13 +161,13 @@ def run_button_poll_loop(
                     if not st["long_triggered"] and held >= 0.02:
                         st["last_event_ts"] = now
                         if key == "BTN_SESSION":
-                            print(f"[OK] Nhan Ngan BTN 1 (Phien) | GPIO {pin} ({held:.2f}s) -> Bat LED_STATUS 1s")
+                            print(f"[OK] Nhan Ngan BTN 2 (GPIO {pin} - Phien/Tare) ({held:.2f}s) -> Bat LED_STATUS 1s")
                         elif key == "BTN_INSPECT":
-                            print(f"[OK] Nhan BTN 2 (Quet AI ngay) | GPIO {pin} ({held:.2f}s) -> Bat LED_SUCCESS 1s")
+                            print(f"[OK] Nhan BTN 3 (GPIO {pin} - Quet AI ngay) ({held:.2f}s) -> Bat LED_SUCCESS 1s")
                         elif key == "BTN_POWER":
                             print(
-                                f"[OK] Nhan BTN 3 (Nut Nguon - Chi test, KHONG tat may) "
-                                f"| GPIO {pin} ({held:.2f}s) -> Bat LED_ALERT 1s"
+                                f"[OK] Nhan BTN 1 (GPIO {pin} - Nguon - Chi test, KHONG tat may) "
+                                f"({held:.2f}s) -> Bat LED_ALERT 1s"
                             )
                         led_until[feedback_led] = now + LED_FEEDBACK_SEC
 
@@ -192,7 +192,10 @@ def main() -> None:
     print("=" * 72)
     print("  KIEM TRA PHAN CUNG DOC LAP: 3 NUT BAM & 3 DEN LED (RASPBERRY PI 4)")
     print("=" * 72)
-    print(f"  Nut bam (PUD_UP): BTN1_SESSION=GPIO {btn_session_pin} | BTN2_INSPECT=GPIO {btn_inspect_pin} | BTN3_POWER=GPIO {btn_power_pin}")
+    print(
+        f"  Nut bam (PUD_UP): BTN 1 (Nguon)=GPIO {btn_power_pin} | "
+        f"BTN 2 (Phien/Tare)=GPIO {btn_session_pin} | BTN 3 (Quet AI ngay)=GPIO {btn_inspect_pin}"
+    )
     print(f"  Den LED (OUT)   : LED_STATUS=GPIO {led_status_pin} (Xanh duong) | LED_SUCCESS=GPIO {led_success_pin} (Xanh la) | LED_ALERT=GPIO {led_alert_pin} (Do)")
 
     if not HAS_RPI_GPIO or GPIO is None:

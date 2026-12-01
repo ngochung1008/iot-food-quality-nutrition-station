@@ -14,6 +14,7 @@ router = APIRouter(prefix="/api/station", tags=["Station"])
 class InspectRequest(BaseModel):
     override_label: str | None = None
     override_quality: str | None = None
+    workflow_mode: str = "MANUAL_TRIGGER"
 
 
 class CommitRequest(BaseModel):
@@ -108,15 +109,17 @@ def reset_station_session(body: ResetSessionRequest | None = None):
 
 @router.post("/inspect")
 def trigger_inspection(body: InspectRequest | None = None):
-    """Kích hoạt chụp ảnh & chạy suy luận AI YOLO26n ngay lập tức (Luồng 2 - Chủ động)."""
+    """Kích hoạt chụp ảnh & chạy suy luận AI YOLO26n ngay lập tức (mặc định Luồng 2 - Chủ động)."""
     req = body or InspectRequest()
+    wf_mode = "AUTO" if str(req.workflow_mode).upper() == "AUTO" else "MANUAL_TRIGGER"
     result = station_service.state_machine.run_inspection(
         override_label=req.override_label,
         override_quality=req.override_quality,
-        workflow_mode="MANUAL_TRIGGER",
+        workflow_mode=wf_mode,
     )
     return {
-        "ok": True,
+        "ok": not bool(result.get("no_weight_warning")),
+        "warning": result.get("warning"),
         "inspection": result,
         "snapshot": station_service.state_machine.snapshot(),
     }
@@ -150,7 +153,7 @@ def end_station_session():
 
 @router.post("/session/toggle")
 def toggle_station_session(body: SessionStartRequest | None = None):
-    """Đảo trạng thái Bắt đầu / Kết thúc & Tổng kết phiên (tương đương nhấn BTN 1)."""
+    """Đảo trạng thái Bắt đầu / Kết thúc & Tổng kết phiên (tương đương nhấn BTN 2)."""
     req = body or SessionStartRequest()
     res = station_service.state_machine.toggle_session(order_id=req.order_id)
     return {"ok": True, **res}

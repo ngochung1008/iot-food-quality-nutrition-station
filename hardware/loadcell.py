@@ -736,6 +736,30 @@ class LoadcellManager:
                 return 0.0
             return abs(float(self.current_weight))
 
+    def read_weight(self) -> float:
+        """Đọc lại ngay mẫu trọng lượng mới nhất (dùng cho Luồng 2 khi cache < 5.0g)."""
+        if self.mock_mode:
+            target = float(getattr(self._mock_driver, "target_weight_g", 0.0))
+            if target >= 5.0:
+                fresh = abs(float(self._mock_driver.read_grams()))
+                with self._lock:
+                    self.last_grams = fresh
+                    self.current_weight = fresh
+                    self.last_sample_time = time.time()
+                    self.scale_online = True
+                return fresh
+            return self.read_filtered_weight()
+
+        if self.hardware_available:
+            fresh = abs(float(self.get_grams(samples=5)))
+            with self._lock:
+                self.last_grams = fresh
+                self.current_weight = fresh
+                self.last_sample_time = time.time()
+                self.scale_online = True
+            return fresh
+        return self.read_filtered_weight()
+
     def set_simulated_weight(self, grams: float) -> None:
         """Thiết lập khối lượng giả lập khi MOCK_HARDWARE=True."""
         if not self.mock_mode:

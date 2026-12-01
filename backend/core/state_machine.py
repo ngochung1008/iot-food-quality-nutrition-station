@@ -78,6 +78,7 @@ class NutritionStationStateMachine:
         self._last_lcd_session_active: bool | None = None
         self._last_lcd_progress: str | None = None
         self._order_progress_label: str | None = None
+        self._lcd_hold_until: float = 0.0
 
     @property
     def _batch_accumulated_in_current_load(self) -> bool:
@@ -275,9 +276,9 @@ class NutritionStationStateMachine:
                     selected_order = existing
             if selected_order is None:
                 orders = list_procurement_orders(limit=25)
-                selected_order = (
-                    next((o for o in orders if o.get("status") == "IN_PROGRESS"), None)
-                    or next((o for o in orders if o.get("status") == "PENDING"), None)
+                selected_order = next(
+                    (o for o in orders if o.get("status") in {"IN_PROGRESS", "PENDING"}),
+                    None,
                 )
 
         with self._lock:
@@ -352,7 +353,7 @@ class NutritionStationStateMachine:
         return {"summary": summary, "snapshot": snap}
 
     def toggle_session(self, order_id: str | None = None) -> dict[str, Any]:
-        """Bật/tắt phiên kiểm tra (dùng cho BTN 1 ngắn và API /session/toggle)."""
+        """Bật/tắt phiên kiểm tra (dùng cho BTN 2 ngắn và API /session/toggle)."""
         with self._lock:
             currently_active = self.session_active
         if currently_active:
@@ -363,6 +364,8 @@ class NutritionStationStateMachine:
 
     def reset_session(self) -> dict[str, Any]:
         """Reset toàn bộ phiên cân về IDLE, xóa kết quả AI và khung bounding box trên camera."""
+        if self.lcd and hasattr(self.lcd, "clear_summary"):
+            self.lcd.clear_summary()
         with self._lock:
             self.state = StationState.IDLE
             self.current_inspection = None
@@ -382,6 +385,7 @@ class NutritionStationStateMachine:
             self._last_lcd_update_ts = 0.0
             self._last_lcd_session_active = None
             self._last_lcd_progress = None
+            self._lcd_hold_until = 0.0
             self.scale.station_state = self.state.value
             if hasattr(self.scale, "reset_stability"):
                 self.scale.reset_stability()
@@ -530,45 +534,48 @@ class NutritionStationStateMachine:
             )
             if not summary_showing:
                 now_lcd = time.time()
-                insp = self.current_inspection
-                food_name = insp["nutrition"]["vietnamese_name"] if insp else None
-                kcal = insp["nutrition"]["actual"]["energy_kcal"] if insp else None
-                qual = insp["quality"]["status"] if insp else None
-                conf_val = insp.get("confidence") if insp else None
-                batch_code = insp.get("batch_code", "") if insp else ""
-                eff_session = bool(self.session_active or self.free_mode)
-                display_state = (
-                    StationState.CHECKOUT.value
-                    if (insp and self.state == StationState.IDLE)
-                    else self.state.value
-                )
-                flash_active = hasattr(self.lcd, "is_flash_active") and self.lcd.is_flash_active()
-
-                state_changed = (
-                    display_state != self._last_lcd_state
-                    or batch_code != self._last_lcd_batch
-                    or eff_session != self._last_lcd_session_active
-                    or self._order_progress_label != self._last_lcd_progress
-                )
-                weight_changed = abs(w - self._last_lcd_weight) >= 1.0 and (now_lcd - self._last_lcd_update_ts) >= 0.5
-                if state_changed or weight_changed or flash_active:
-                    self.lcd.display_station_status(
-                        display_state,
-                        w,
-                        food_name=food_name,
-                        kcal=kcal,
-                        quality_status=qual,
-                        confidence=conf_val,
-                        session_active=eff_session,
-                        order_progress=self._order_progress_label,
-                        just_checked=False,
+                if w >= 5.0:
+                    self._lcd_hold_until = 0.0
+                if now_lcd >= self._lcd_hold_until or w >= 5.0:
+                    insp = self.current_inspection
+                    food_name = insp["nutrition"]["vietnamese_name"] if insp else None
+                    kcal = insp["nutrition"]["actual"]["energy_kcal"] if insp else None
+                    qual = insp["quality"]["status"] if insp else None
+                    conf_val = insp.get("confidence") if insp else None
+                    batch_code = insp.get("batch_code", "") if insp else ""
+                    eff_session = bool(self.session_active or self.free_mode)
+                    display_state = (
+                        StationState.CHECKOUT.value
+                        if (insp and self.state == StationState.IDLE)
+                        else self.state.value
                     )
-                    self._last_lcd_state = display_state
-                    self._last_lcd_batch = batch_code
-                    self._last_lcd_weight = w
-                    self._last_lcd_update_ts = now_lcd
-                    self._last_lcd_session_active = eff_session
-                    self._last_lcd_progress = self._order_progress_label
+                    flash_active = hasattr(self.lcd, "is_flash_active") and self.lcd.is_flash_active()
+
+                    state_changed = (
+                        display_state != self._last_lcd_state
+                        or batch_code != self._last_lcd_batch
+                        or eff_session != self._last_lcd_session_active
+                        or self._order_progress_label != self._last_lcd_progress
+                    )
+                    weight_changed = abs(w - self._last_lcd_weight) >= 1.0 and (now_lcd - self._last_lcd_update_ts) >= 0.5
+                    if state_changed or weight_changed or flash_active:
+                        self.lcd.display_station_status(
+                            display_state,
+                            w,
+                            food_name=food_name,
+                            kcal=kcal,
+                            quality_status=qual,
+                            confidence=conf_val,
+                            session_active=eff_session,
+                            order_progress=self._order_progress_label,
+                            just_checked=False,
+                        )
+                        self._last_lcd_state = display_state
+                        self._last_lcd_batch = batch_code
+                        self._last_lcd_weight = w
+                        self._last_lcd_update_ts = now_lcd
+                        self._last_lcd_session_active = eff_session
+                        self._last_lcd_progress = self._order_progress_label
 
         if (self.state != prev or cleared_to_idle) and not need_inspect:
             self._emit("state_change", self.snapshot())
@@ -588,8 +595,80 @@ class NutritionStationStateMachine:
 
         wf_mode = "MANUAL_TRIGGER" if str(workflow_mode).upper() == "MANUAL_TRIGGER" else "AUTO"
         w = float(weight_gram if weight_gram is not None else self.scale.read_filtered_weight())
+        if wf_mode == "MANUAL_TRIGGER" and weight_gram is None and w < 5.0:
+            w = float(self.scale.read_weight() if hasattr(self.scale, "read_weight") else self.scale.read_filtered_weight())
+
+        if wf_mode == "MANUAL_TRIGGER" and w < 5.0:
+            if self.camera:
+                self.camera.set_overlay_detections([])
+            warning_msg = f"Cân đang {w:.1f}g — hãy đặt thực phẩm lên cân trước khi nhận diện"
+            nutrition = calculate_nutrition("Unknown", w)
+            quality = assess_food_quality("Unknown", 0.0, [])
+            quality["status"] = "WARNING"
+            quality["badge_text"] = "DAT HANG LEN CAN"
+            quality["recommendation"] = warning_msg
+            quality["alert_level"] = "warning"
+            quality["is_acceptable"] = False
+            act = nutrition.get("actual", {})
+            batch_code = f"LOT-{time.strftime('%Y%m%d-%H%M%S')}"
+            warn_result = {
+                "batch_code": batch_code,
+                "timestamp": utc_now_iso(),
+                "local_date": local_today_str(),
+                "workflow_mode": wf_mode,
+                "weight_gram": round(w, 1),
+                "weight_g": round(w, 1),
+                "detected_class": "Unknown",
+                "ai_origin_class": "Unknown",
+                "ai_origin_confidence": 0.0,
+                "manual_overridden": False,
+                "override_note": "",
+                "food_name_en": "Unknown",
+                "food_name_vi": "Chưa có hàng trên cân",
+                "confidence": 0.0,
+                "confidence_percent": 0.0,
+                "unit_price_per_kg": 0,
+                "total_price_vnd": 0,
+                "calories": float(act.get("energy_kcal", 0.0)),
+                "protein": float(act.get("protein_g", 0.0)),
+                "lipid": float(act.get("fat_g", 0.0)),
+                "carb": float(act.get("carbohydrate_g", 0.0)),
+                "quality_status": "WARNING",
+                "bbox": None,
+                "inference_time_ms": 0,
+                "fps": 0.0,
+                "strategy": "weight-guard",
+                "warning": warning_msg,
+                "no_weight_warning": True,
+                "detections": [],
+                "top_candidates": [],
+                "reranked": False,
+                "image_url": None,
+                "quality": quality,
+                "nutrition": nutrition,
+                "committed": False,
+                "batch_adjusted": False,
+                "manual_empty": True,
+            }
+            with self._lock:
+                self.workflow_mode = wf_mode
+                self.state = StationState.IDLE
+                self.scale.station_state = self.state.value
+                self.current_inspection = warn_result
+                self._lcd_hold_until = time.time() + 2.5
+                self._sync_gpio_context_locked()
+            if self.lcd:
+                self.lcd.write_lines("DAT HANG LEN CAN", f"KL: {w:.1f}g < 5.0g")
+            if self.gpio_panel:
+                self.gpio_panel.trigger_alert_led(2.0)
+            self._emit("inspection_result", self.snapshot())
+            return warn_result
+
+        if wf_mode == "MANUAL_TRIGGER" and not self.session_active:
+            self.start_session()
 
         with self._lock:
+            self._lcd_hold_until = 0.0
             self.workflow_mode = wf_mode
             if wf_mode == "MANUAL_TRIGGER":
                 self._manual_grace_until = time.time() + 1.5
@@ -749,7 +828,15 @@ class NutritionStationStateMachine:
         auto_checked = False
         just_checked_new = False
         updated_order_data: dict[str, Any] | None = None
-        if target_order_id and w >= settings.detect_weight_g and quality.get("status") == "FRESH":
+        min_w_for_auto = 5.0 if wf_mode == "MANUAL_TRIGGER" else settings.detect_weight_g
+        allowed_auto_qualities = {"FRESH", "WARNING"} if wf_mode == "MANUAL_TRIGGER" else {"FRESH"}
+        valid_detected_food = nutrition["class_name"].strip().lower() != "unknown"
+        if (
+            target_order_id
+            and valid_detected_food
+            and w >= min_w_for_auto
+            and quality.get("status") in allowed_auto_qualities
+        ):
             from backend.services.station_service import station_service
 
             order = get_procurement_order(target_order_id)
@@ -832,9 +919,10 @@ class NutritionStationStateMachine:
             (not batch_accumulated)
             and (not already_committed_in_session)
             and not auto_checked
+            and valid_detected_food
             and (self.auto_commit or self.free_mode)
             and w >= settings.idle_weight_g
-            and quality.get("status") == "FRESH"
+            and quality.get("status") in allowed_auto_qualities
         ):
             from backend.services.station_service import station_service
 
@@ -857,9 +945,11 @@ class NutritionStationStateMachine:
         if self.gpio_panel is not None:
             with self._lock:
                 self._sync_gpio_context_locked()
-            if q_final in {"WARNING", "REJECTED"}:
+            if q_final == "REJECTED":
                 self.gpio_panel.trigger_alert_led(2.5)
-            elif q_final == "FRESH" and (
+            elif q_final == "WARNING" and not (just_checked_new or auto_checked or inspection_result.get("committed")):
+                self.gpio_panel.trigger_alert_led(2.5)
+            elif q_final in {"FRESH", "WARNING"} and (
                 just_checked_new or auto_checked or inspection_result.get("committed") or not target_order_id
             ):
                 self.gpio_panel.trigger_success_led(2.0)
