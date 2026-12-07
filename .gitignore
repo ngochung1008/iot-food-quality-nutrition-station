@@ -1,6 +1,7 @@
 # Thư mục dữ liệu gốc & mã nguồn tham khảo cũ (không đẩy lên GitHub)
 IOT_CK/
 data/
+model.pt
 
 # Biến môi trường & cấu hình cục bộ
 .env
