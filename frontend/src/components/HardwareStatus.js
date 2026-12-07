@@ -102,13 +102,13 @@ export function renderHardwareStatus(container, hwData) {
 
           <div class="hw-node ${nodeClass(ai.status)}">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <strong>AI YOLO26n (NCNN)</strong>
+              <strong>AI ${ai.task==="classify"?"YOLO26n-cls":"YOLO26n"} (NCNN)</strong>
               <span class="badge ${badgeClass(ai.status)}">${ai.status}</span>
             </div>
             <div style="font-size:14.5px; color:var(--text-secondary);">
-              <div>Backend: <strong>${String(ai.backend || "mock").toUpperCase()}</strong> | Input: <strong>${ai.input_size || 416}x${ai.input_size || 416}</strong></div>
+              <div>Backend: <strong>${String(ai.backend || "mock").toUpperCase()}</strong> | Input: <strong>${ai.input_size || (ai.task==="classify"?224:416)}x${ai.input_size || (ai.task==="classify"?224:416)}</strong></div>
               <div>Số lớp mô hình: <strong>${ai.classes_count || 64} loại thực phẩm</strong></div>
-              <div>Model files: param=${aiF.param_exists ? "OK" : "MISSING"}, bin=${aiF.bin_exists ? "OK" : "MISSING"}, yaml=${aiF.metadata_exists ? "OK" : "MISSING"}</div>
+              <div>Model files: param=${aiF.param_exists ? "OK" : "MISSING"}, bin=${aiF.bin_exists ? "OK" : "MISSING"}, meta=${aiF.metadata_exists ? "OK" : "MISSING"}</div>
               <div style="margin-top:4px; color:var(--text-muted);">${ai.message || ""}</div>
             </div>
           </div>

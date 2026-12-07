@@ -8,6 +8,7 @@ Hỗ trợ tự động nhận diện và chuyển đổi linh hoạt giữa:
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from abc import ABC, abstractmethod
@@ -47,25 +48,33 @@ DEFAULT_64_CLASSES: list[str] = [
 ]
 
 
+def read_cfg(meta_path:Path|None=None)->dict[str,Any]:
+    tgt=meta_path or settings.ncnn_metadata_path
+    if not tgt.exists():return {}
+    if tgt.suffix.lower()==".json":
+        try:
+            Data=json.loads(tgt.read_text(encoding="utf-8"))
+            return Data if isinstance(Data,dict) else {}
+        except Exception as exc:
+            logger.warning(f"Lỗi đọc {tgt.name} ({exc})")
+            return {}
+    try:
+        import yaml
+        with open(tgt,"r",encoding="utf-8") as f:
+            Data=yaml.safe_load(f) or {}
+        return Data if isinstance(Data,dict) else {}
+    except Exception as exc:
+        logger.warning(f"Lỗi đọc {tgt.name} ({exc})")
+        return {}
 def load_metadata_names(metadata_path: Path | None = None) -> dict[int, str]:
-    """Đọc danh sách 64 nhãn thực phẩm từ metadata.yaml của YOLO26n."""
+    """Đọc danh sách 64 nhãn thực phẩm từ metadata.json hoặc metadata.yaml của YOLO26n."""
     target = metadata_path or settings.ncnn_metadata_path
     if not target.exists():
         return {i: name for i, name in enumerate(DEFAULT_64_CLASSES)}
-
-    try:
-        import yaml
-
-        with open(target, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
-        raw_names = data.get("names", {})
-        if isinstance(raw_names, dict) and raw_names:
-            return {int(k): str(v) for k, v in raw_names.items()}
-        if isinstance(raw_names, list) and raw_names:
-            return {i: str(v) for i, v in enumerate(raw_names)}
-    except Exception as exc:
-        logger.warning(f"Lỗi đọc metadata.yaml bằng PyYAML ({exc}), dùng danh sách mặc định 64 lớp.")
-
+    Data=read_cfg(target)
+    Raw=Data.get("classes") or Data.get("names") or {}
+    if isinstance(Raw,dict) and Raw:return {int(k):str(v) for k,v in Raw.items()}
+    if isinstance(Raw,list) and Raw:return {i:str(v) for i,v in enumerate(Raw)}
     return {i: name for i, name in enumerate(DEFAULT_64_CLASSES)}
 
 
@@ -395,16 +404,35 @@ class NCNNYoloDetector(BaseAIDetector):
 
     name = "ncnn"
 
-    def __init__(self) -> None:
+    def __init__(self,strategy:str|None=None,allow_ts:bool=False) -> None:
         self.backend = "none"
         self._net = None
         self._yolo = None
         self._cv_dnn_net = None
+        self._ts_net=None
         self._fallback = MockAIDetector()
+        self._strategy=(strategy or settings.ai_strategy).lower()
+        self._allow_ts=bool(allow_ts)
 
+        Meta=read_cfg(settings.ncnn_metadata_path)
         self.class_names = load_metadata_names(settings.ncnn_metadata_path)
         self.num_classes = len(self.class_names)
-        self.input_size = settings.ai_input_size
+        ver_str=str(Meta.get("version","")).lower()
+        out_str=str(Meta.get("output","")).lower()
+        pre_str=str(Meta.get("preprocess","")).lower()
+        tsk_raw=str(Meta.get("task","")).lower()
+        is_cls=(
+            tsk_raw=="classify"
+            or "classif" in ver_str
+            or "softmax" in out_str
+            or "letterbox224" in pre_str
+            or (settings.ncnn_metadata_path.suffix.lower()==".json" and "classes" in Meta)
+        )
+        self.task="classify" if is_cls else "detect"
+        meta_sz=int(Meta.get("input_size",0) or 0)
+        self.input_size=meta_sz if meta_sz>0 and self.task=="classify" else settings.ai_input_size
+        self.preprocess=pre_str
+        self.model_version=str(Meta.get("version",""))
         self.conf_threshold = settings.ai_confidence_threshold
         self.iou_threshold = settings.ai_nms_iou_threshold
         # Giới hạn tối đa 2 luồng CPU cho AI để chừa 2 nhân trống cho xung GPIO HX711 (tránh trễ SCK > 60µs)
@@ -413,15 +441,32 @@ class NCNNYoloDetector(BaseAIDetector):
 
         self._load_backend()
 
+    def _load_ts(self,ts_path:Path)->bool:
+        if not ts_path.exists():return False
+        try:
+            import torch
+            with open(ts_path,"rb") as f:
+                self._ts_net=torch.jit.load(f,map_location="cpu").eval()
+            self.backend="torchscript"
+            self.last_error=None
+            logger.info(f"[AI] Đã nạp YOLO26n ({self.task}) qua TorchScript: {ts_path.name}")
+            return True
+        except Exception as exc:
+            self.last_error=f"Lỗi nạp TorchScript: {exc}"
+            logger.warning(f"[AI] {self.last_error}")
+            return False
+
     def _load_backend(self) -> None:
-        """Ưu tiên nạp C++ ncnn; thử ultralytics hoặc cv2.dnn ONNX; cảnh báo rõ nếu thiếu trên Pi 4."""
+        """Ưu tiên nạp C++ ncnn; thử ultralytics, cv2.dnn ONNX hoặc TorchScript; cảnh báo rõ nếu thiếu trên Pi 4."""
         param_path = settings.ncnn_param_path
         bin_path = settings.ncnn_bin_path
+        ts_path=settings.model_dir/"model.pt"
         onnx_candidates = [
             settings.model_dir / "best.onnx",
             settings.model_dir / "model.onnx",
         ]
         onnx_path = next((p for p in onnx_candidates if p.exists()), None)
+        if self._strategy=="torchscript" and self._load_ts(ts_path):return
 
         if not (param_path.exists() and bin_path.exists()):
             self.last_error = f"Không tìm thấy {param_path.name} / {bin_path.name} tại {settings.model_dir}"
@@ -440,7 +485,7 @@ class NCNNYoloDetector(BaseAIDetector):
                     self.backend = "ncnn"
                     self.last_error = None
                     logger.info(
-                        f"[AI] Đã nạp YOLO26n NCNN native ({self.num_classes} lớp, num_threads=2 - chừa 2 nhân CPU cho HX711)."
+                        f"[AI] Đã nạp YOLO26n NCNN native ({self.task}, {self.num_classes} lớp, num_threads=2)."
                     )
                     return
                 self.last_error = "ncnn.Net.load_param/load_model trả về mã lỗi khác 0"
@@ -456,13 +501,13 @@ class NCNNYoloDetector(BaseAIDetector):
             from ultralytics import YOLO  # type: ignore
 
             if importlib.util.find_spec("ncnn") is not None and param_path.exists():
-                self._yolo = YOLO(str(settings.model_dir), task="detect")
+                self._yolo = YOLO(str(settings.model_dir), task=self.task)
                 self.backend = "ultralytics-ncnn"
                 self.last_error = None
-                logger.info(f"[AI] Đã nạp YOLO26n qua Ultralytics NCNN: {settings.model_dir}")
+                logger.info(f"[AI] Đã nạp YOLO26n ({self.task}) qua Ultralytics NCNN: {settings.model_dir}")
                 return
             if onnx_path is not None:
-                self._yolo = YOLO(str(onnx_path), task="detect")
+                self._yolo = YOLO(str(onnx_path), task=self.task)
                 self.backend = "ultralytics-onnx"
                 self.last_error = None
                 logger.info(f"[AI] Đã nạp mô hình dự phòng qua Ultralytics ONNX: {onnx_path.name}")
@@ -483,6 +528,8 @@ class NCNNYoloDetector(BaseAIDetector):
                 self.last_error = f"Lỗi nạp cv2.dnn ONNX: {exc}"
                 logger.warning(f"[AI] {self.last_error}")
 
+        if (not settings.mock_hardware or self._allow_ts) and self._load_ts(ts_path):return
+
         self.last_error = "Chưa cài thư viện ncnn trên Pi 4"
         if settings.mock_hardware:
             logger.info("[AI] Chế độ MOCK_HARDWARE=True -> dùng MockAIDetector.")
@@ -491,7 +538,7 @@ class NCNNYoloDetector(BaseAIDetector):
 
     @property
     def is_ready(self) -> bool:
-        return self.backend in {"ncnn", "ultralytics-ncnn", "ultralytics-onnx", "opencv-dnn"}
+        return self.backend in {"ncnn", "ultralytics-ncnn", "ultralytics-onnx", "opencv-dnn", "torchscript"}
 
     def force_next(self, label: str | None = None, quality: str | None = None) -> None:
         self._fallback.force_next(label=label, quality=quality)
@@ -538,6 +585,8 @@ class NCNNYoloDetector(BaseAIDetector):
         try:
             if self.backend == "ncnn":
                 detections = self._infer_ncnn_native(frame)
+            elif self.backend=="torchscript":
+                detections=self._infer_ts(frame)
             elif self.backend == "opencv-dnn":
                 detections = self._infer_cv_dnn(frame)
             else:
@@ -597,19 +646,92 @@ class NCNNYoloDetector(BaseAIDetector):
             padded = cv2.resize(padded, (target_size, target_size), interpolation=cv2.INTER_LINEAR)
         return np.ascontiguousarray(padded, dtype=np.uint8), ratio, float(left), float(top)
 
+    @staticmethod
+    def _prep_cls(frame:np.ndarray,sz:int)->np.ndarray:
+        from PIL import Image
+        rgb=cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)
+        img=Image.fromarray(rgb)
+        w,h=img.size
+        if w<=0 or h<=0:return np.full((sz,sz,3),114,dtype=np.uint8)
+        r=min(sz/float(w),sz/float(h))
+        nw,nh=max(1,int(round(w*r))),max(1,int(round(h*r)))
+        res=img.resize((nw,nh),Image.Resampling.BILINEAR)
+        Can=Image.new("RGB",(sz,sz),(114,114,114))
+        Can.paste(res,((sz-nw)//2,(sz-nh)//2))
+        return np.ascontiguousarray(np.asarray(Can,dtype=np.uint8))
+
+    def _post_cls(self,output:np.ndarray,frm_shp:tuple[int,int])->list[dict[str,Any]]:
+        Probs=np.asarray(output,dtype=np.float32).reshape(-1)
+        if Probs.size==0:return []
+        if float(Probs.min())<0.0 or abs(float(Probs.sum())-1.0)>0.05:
+            mx=float(Probs.max())
+            Exp=np.exp(Probs-mx)
+            den=float(Exp.sum())
+            if den>0.0:Probs=Exp/den
+        h_org,w_org=frm_shp[:2]
+        Box={
+            "x1":max(0,int(round(w_org*0.08))),
+            "y1":max(0,int(round(h_org*0.10))),
+            "x2":max(2,int(round(w_org*0.92))),
+            "y2":max(2,int(round(h_org*0.90))),
+        }
+        Top_idx=np.argsort(Probs)[::-1][:5]
+        Cands:list[dict[str,Any]]=[]
+        for idx in Top_idx:
+            cid=int(idx)
+            cf=float(Probs[cid])
+            if cf>=COARSE_CANDIDATE_THRESHOLD or not Cands:
+                Cands.append({
+                    "class_id":cid,
+                    "label":self.class_names.get(cid,f"class_{cid}"),
+                    "confidence":round(cf,3),
+                })
+        if not Cands:return []
+        Best=Cands[0]
+        return [{
+            "class_id":Best["class_id"],
+            "label":Best["label"],
+            "confidence":Best["confidence"],
+            "box":Box,
+            "top_candidates":Cands[:3],
+        }]
+
+    def _infer_ts(self,frame:np.ndarray)->list[dict[str,Any]]:
+        import torch
+        h_orig,w_orig=frame.shape[:2]
+        lb=None
+        if self.task=="classify":
+            rgb_pad=self._prep_cls(frame,self.input_size)
+        else:
+            padded,ratio,pad_x,pad_y=self._letterbox(frame,self.input_size)
+            rgb_pad=cv2.cvtColor(padded,cv2.COLOR_BGR2RGB)
+            lb=(ratio,pad_x,pad_y)
+        arr=rgb_pad.astype(np.float32)/255.0
+        ten=torch.from_numpy(np.ascontiguousarray(np.transpose(arr,(2,0,1))[None]))
+        with torch.inference_mode():
+            raw_out=self._ts_net(ten)[0].cpu().numpy()
+        if self.task=="classify" or raw_out.ndim==1 or (raw_out.ndim==2 and min(raw_out.shape)==1 and raw_out.size==self.num_classes):
+            return self._post_cls(raw_out,(h_orig,w_orig))
+        return self._postprocess_yolo(raw_out,(h_orig,w_orig),letterbox=lb)
+
     def _infer_ncnn_native(self, frame: np.ndarray) -> list[dict[str, Any]]:
-        """Tiền xử lý letterbox 416x416 -> suy luận NCNN (in0 -> out0) -> giải mã & NMS."""
+        """Tiền xử lý letterbox -> suy luận NCNN (in0 -> out0) -> giải mã phân loại hoặc detection."""
         import ncnn  # type: ignore
 
         h_orig, w_orig = frame.shape[:2]
-        padded, ratio, pad_x, pad_y = self._letterbox(frame, self.input_size)
-
-        mat_in = ncnn.Mat.from_pixels(
-            padded,
-            ncnn.Mat.PixelType.PIXEL_BGR2RGB,
-            self.input_size,
-            self.input_size,
-        )
+        lb=None
+        if self.task=="classify":
+            rgb_pad=self._prep_cls(frame,self.input_size)
+            mat_in=ncnn.Mat.from_pixels(rgb_pad,ncnn.Mat.PixelType.PIXEL_RGB,self.input_size,self.input_size)
+        else:
+            padded, ratio, pad_x, pad_y = self._letterbox(frame, self.input_size)
+            lb=(ratio,pad_x,pad_y)
+            mat_in = ncnn.Mat.from_pixels(
+                padded,
+                ncnn.Mat.PixelType.PIXEL_BGR2RGB,
+                self.input_size,
+                self.input_size,
+            )
         norm_vals = [1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0]
         mat_in.substract_mean_normalize([], norm_vals)
 
@@ -622,7 +744,9 @@ class NCNNYoloDetector(BaseAIDetector):
             return []
 
         raw_out = np.array(mat_out)
-        return self._postprocess_yolo(raw_out, (h_orig, w_orig), letterbox=(ratio, pad_x, pad_y))
+        if self.task=="classify" or raw_out.ndim==1 or (raw_out.ndim==2 and min(raw_out.shape)==1 and raw_out.size==self.num_classes):
+            return self._post_cls(raw_out,(h_orig,w_orig))
+        return self._postprocess_yolo(raw_out, (h_orig, w_orig), letterbox=lb)
 
     def _postprocess_yolo(
         self,
@@ -728,6 +852,11 @@ class NCNNYoloDetector(BaseAIDetector):
         return _merge_overlapping_candidates(detections, iou_threshold=OVERLAP_IOU_THRESHOLD, min_score=coarse_thresh)
 
     def _infer_ultralytics(self, frame: np.ndarray) -> list[dict[str, Any]]:
+        if self.task=="classify":
+            rgb_pad=self._prep_cls(frame,self.input_size)
+            Res=self._yolo(rgb_pad,imgsz=self.input_size,verbose=False)
+            if not Res or getattr(Res[0],"probs",None) is None:return []
+            return self._post_cls(Res[0].probs.data.cpu().numpy(),frame.shape[:2])
         coarse_thresh = min(COARSE_CANDIDATE_THRESHOLD, float(self.conf_threshold))
         results = self._yolo(
             frame,
@@ -885,4 +1014,4 @@ def build_detector(strategy: str | None = None) -> BaseAIDetector:
     key = (strategy or settings.ai_strategy).lower()
     if key == "mock":
         return MockAIDetector()
-    return NCNNYoloDetector()
+    return NCNNYoloDetector(strategy=key)

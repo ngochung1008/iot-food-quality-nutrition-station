@@ -1,9 +1,6 @@
 # Thư mục dữ liệu gốc & mã nguồn tham khảo cũ (không đẩy lên GitHub)
 IOT_CK/
 data/
-model.ncnn.bin
-model.ncnn.param
-metadata.yaml
 
 # Biến môi trường & cấu hình cục bộ
 .env

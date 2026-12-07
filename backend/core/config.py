@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,24 @@ def _resolve_model_dir() -> Path:
         if (folder / "model.ncnn.param").exists() and (folder / "model.ncnn.bin").exists():
             return folder
     return ROOT_DIR / "ai_engine" / "models"
+def _resolve_meta(folder:Path)->Path:
+    p_js=folder/"metadata.json"
+    if p_js.exists():return p_js
+    p_ym=folder/"metadata.yaml"
+    if p_ym.exists():return p_ym
+    return p_js
+def _resolve_size(meta_path:Path)->int:
+    raw=os.getenv("AI_INPUT_SIZE","").strip()
+    if raw:
+        try:return int(raw)
+        except ValueError:pass
+    if meta_path.exists() and meta_path.suffix.lower()==".json":
+        try:
+            Meta=json.loads(meta_path.read_text(encoding="utf-8"))
+            sz=int(Meta.get("input_size",0))
+            if sz>0:return sz
+        except Exception:pass
+    return 416
 
 
 def _determine_mock_hardware() -> bool:
@@ -71,7 +90,7 @@ class Settings:
     model_dir: Path = _resolve_model_dir()
     ncnn_param_path: Path = model_dir / "model.ncnn.param"
     ncnn_bin_path: Path = model_dir / "model.ncnn.bin"
-    ncnn_metadata_path: Path = model_dir / "metadata.yaml"
+    ncnn_metadata_path: Path = _resolve_meta(model_dir)
     vtn_fct_path: Path = ROOT_DIR / "data" / "datasets_curated" / "nutrition" / "vtn_fct_2007.json"
 
     # Chế độ giả lập phần cứng
@@ -120,7 +139,7 @@ class Settings:
     ai_strategy: str = os.getenv("AI_STRATEGY", "auto").strip().lower()
     ai_confidence_threshold: float = float(os.getenv("AI_CONFIDENCE_THRESHOLD", "0.35"))
     ai_nms_iou_threshold: float = float(os.getenv("AI_NMS_IOU_THRESHOLD", "0.45"))
-    ai_input_size: int = int(os.getenv("AI_INPUT_SIZE", "416"))
+    ai_input_size: int = _resolve_size(_resolve_meta(model_dir))
     ai_num_threads: int = int(os.getenv("AI_NUM_THREADS", "2"))
 
     # Server & Security

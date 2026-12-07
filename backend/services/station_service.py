@@ -272,15 +272,18 @@ class StationService:
         gpio_st = self.gpio_panel.get_status() if self.gpio_panel else {"status": "WARN", "leds": {}}
 
         ai_ready = bool(self.detector.is_ready)
+        ai_tsk=getattr(self.detector,"task","detect")
+        ai_lbl="YOLO26n-cls" if ai_tsk=="classify" else "YOLO26n"
         ai_st = {
             "status": "PASS" if ai_ready else "PASS (MOCK)" if settings.mock_hardware else "WARN",
             "strategy": getattr(self.detector, "name", "ncnn"),
             "backend": getattr(self.detector, "backend", "mock"),
+            "task": ai_tsk,
             "is_ready": ai_ready,
             "classes_count": getattr(self.detector, "num_classes", 64),
-            "input_size": settings.ai_input_size,
+            "input_size": getattr(self.detector,"input_size",settings.ai_input_size),
             "message": (
-                f"YOLO26n sẵn sàng ({getattr(self.detector, 'backend', '').upper()})"
+                f"{ai_lbl} sẵn sàng ({getattr(self.detector, 'backend', '').upper()})"
                 if ai_ready
                 else "Đang chạy Mock AI (MOCK_HARDWARE=True)"
                 if settings.mock_hardware
@@ -290,6 +293,8 @@ class StationService:
                 "param_exists": settings.ncnn_param_path.exists(),
                 "bin_exists": settings.ncnn_bin_path.exists(),
                 "metadata_exists": settings.ncnn_metadata_path.exists(),
+                "metadata_name": settings.ncnn_metadata_path.name,
+                "torchscript_exists": (settings.model_dir/"model.pt").exists(),
                 "model_dir": str(settings.model_dir),
             },
         }
