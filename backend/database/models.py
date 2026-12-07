@@ -157,6 +157,45 @@ CREATE TABLE IF NOT EXISTS daily_nutrition_analytics (
     total_carb_g REAL NOT NULL DEFAULT 0.0,
     total_fiber_g REAL NOT NULL DEFAULT 0.0
 );
+CREATE TABLE IF NOT EXISTS ai_samples (
+    id TEXT PRIMARY KEY,
+    image_path TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    source TEXT NOT NULL,
+    ai_class TEXT DEFAULT '',
+    ai_conf REAL NOT NULL DEFAULT 0.0,
+    label_class TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    note TEXT DEFAULT '',
+    created_by TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    reviewed_by TEXT DEFAULT '',
+    reviewed_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ai_samples_status ON ai_samples(status, created_at DESC);
+CREATE TABLE IF NOT EXISTS ai_versions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    base_version TEXT NOT NULL,
+    weights_path TEXT NOT NULL,
+    sample_count INTEGER NOT NULL DEFAULT 0,
+    train_count INTEGER NOT NULL DEFAULT 0,
+    val_count INTEGER NOT NULL DEFAULT 0,
+    epochs INTEGER NOT NULL DEFAULT 0,
+    learning_rate REAL NOT NULL DEFAULT 0.0,
+    anchor_lambda REAL NOT NULL DEFAULT 0.0,
+    val_acc_before REAL,
+    val_acc_after REAL,
+    val_loss_before REAL,
+    val_loss_after REAL,
+    probe_top1_class TEXT DEFAULT '',
+    probe_top1_conf REAL NOT NULL DEFAULT 0.0,
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    is_active INTEGER NOT NULL DEFAULT 0,
+    is_base INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT DEFAULT 'system',
+    created_at TEXT NOT NULL
+);
 """
 
 

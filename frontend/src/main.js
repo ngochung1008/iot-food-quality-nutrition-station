@@ -5,6 +5,7 @@
  * - Tích hợp ngăn kéo Mock thu gọn ở góc dưới bên phải khi MOCK_HARDWARE=True.
  */
 import { mountMockDrawer, updateMockLedPanel } from "./components/MockControlBar.js";
+import { AITrainingPage } from "./pages/AITrainingPage.js";
 import { ChefMenuPage } from "./pages/ChefMenuPage.js";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage.js";
 import { HistoryReportsPage } from "./pages/HistoryReportsPage.js";
@@ -29,6 +30,7 @@ function showToast(message, type = "info") {
 const ROLE_TABS = {
   ADMIN: [
     { key: "diagnostics", label: "Phần Cứng & Hiệu Chuẩn" },
+    { key: "training", label: "Huấn Luyện AI" },
     { key: "users", label: "Quản Lý Tài Khoản" },
   ],
   CHEF: [
@@ -57,6 +59,7 @@ const pages = {
   chef: new ChefMenuPage(showToast),
   reports: new HistoryReportsPage(showToast),
   diagnostics: new DiagnosticsPage(showToast),
+  training: new AITrainingPage(showToast),
   users: new UsersPage(showToast),
 };
 
@@ -79,6 +82,7 @@ function renderLoginScreen() {
 }
 
 async function switchPage(key) {
+  pages[activePageKey]?.unmount?.();
   const allowedTabs = ROLE_TABS[currentUser?.role] || [];
   if (!allowedTabs.some((t) => t.key === key)) {
     key = allowedTabs[0]?.key || "station";
@@ -144,6 +148,7 @@ async function enterAuthenticatedShell() {
   });
 
   document.getElementById("btn-logout")?.addEventListener("click", () => {
+    pages[activePageKey]?.unmount?.();
     clearAuthSession();
     currentUser = null;
     showToast("Đã đăng xuất", "info");
@@ -180,6 +185,10 @@ async function enterAuthenticatedShell() {
       if (!msg?.data) return;
       if (msg.event === "order_created" || msg.event === "order_updated" || msg.event === "order_deleted") {
         pages[activePageKey]?.onOrderEvent?.(msg.data?.order || null);
+        return;
+      }
+      if (msg.event === "ai_train_progress" || msg.event === "ai_version_changed") {
+        pages[activePageKey]?.onTrainingEvent?.(msg);
         return;
       }
       if (msg.event === "system_shutdown") {

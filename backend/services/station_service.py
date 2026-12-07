@@ -151,6 +151,11 @@ class StationService:
         self.lcd = LCDDisplayManager()
         self.gpio_panel = GPIOPanelManager()
         self.detector = build_detector()
+        try:
+            from backend.services.train_service import train_svc
+            train_svc.init_base()
+        except Exception as exc:
+            logger.warning(f"[STATION] Lỗi khởi tạo base version AI: {exc}")
         self.camera.start()
 
         self.state_machine = NutritionStationStateMachine(
@@ -201,6 +206,16 @@ class StationService:
         self._started = False
         logger.info("[STATION] Đã dừng hệ thống và giải phóng phần cứng.")
 
+    def reload_detector(self)->Any:
+        det=build_detector()
+        if self.state_machine is not None:
+            with self.state_machine._inspection_lock:
+                self.detector=det
+                self.state_machine.detector=det
+        else:
+            self.detector=det
+        logger.info(f"[STATION] Đã nạp nóng AI Detector (backend={det.backend})")
+        return det
     def toggle_session(self, order_id: str | None = None) -> dict[str, Any]:
         """Bắt đầu hoặc Kết thúc & Tổng kết phiên kiểm tra (gọi từ BTN 2 hoặc Web)."""
         assert self.state_machine

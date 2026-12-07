@@ -840,6 +840,14 @@ class NutritionStationStateMachine:
         batch_code = f"LOT-{time.strftime('%Y%m%d-%H%M%S')}"
         act = nutrition.get("actual", {})
         manual_overridden = bool(override_label and override_label.strip().lower() != raw_ai_class.strip().lower())
+        sam_id:str|None=None
+        if frame is not None and w>=5.0:
+            try:
+                from backend.services.train_service import train_svc
+                q_src="STATION_OVERRIDE" if manual_overridden else "STATION_AUTO"
+                Sam=train_svc.queue_raw(frame,raw_ai_class,raw_ai_conf,detected_class,src=q_src,note=f"KL {w:.1f}g")
+                if Sam:sam_id=Sam["id"]
+            except Exception:pass
         override_note = (
             f"Thủ công xác nhận (AI gốc: {raw_ai_class} {round(raw_ai_conf * 100):.0f}%)"
             if manual_overridden
@@ -848,6 +856,7 @@ class NutritionStationStateMachine:
 
         inspection_result = {
             "batch_code": batch_code,
+            "sample_id":sam_id,
             "timestamp": utc_now_iso(),
             "local_date": local_today_str(),
             "workflow_mode": wf_mode,
@@ -1102,6 +1111,12 @@ class NutritionStationStateMachine:
                 self.current_inspection["committed"] = bool(load_locked)
                 self.current_inspection["weight_locked"] = bool(load_locked)
                 locked_log_id = self._current_load_log_id if load_locked else None
+                sam_id=self.current_inspection.get("sample_id")
+                if sam_id:
+                    try:
+                        from backend.database.crud import upd_ai_sam
+                        upd_ai_sam(sam_id,lbl_cls=nutrition.get("class_name",class_name),st="PENDING",src="STATION_OVERRIDE",note=override_note)
+                    except Exception:pass
                 if load_locked:
                     self._active_batch_class = nutrition.get("class_name", class_name)
                 self.record_session_entry(self.current_inspection)

@@ -83,6 +83,8 @@ class Settings:
     frontend_public_dir: Path = ROOT_DIR / "frontend" / "public"
     data_dir: Path = ROOT_DIR / "data"
     db_path: Path = ROOT_DIR / "backend" / "data" / "nutrition_station.db"
+    train_dir:Path=ROOT_DIR/"backend"/"data"/"finetune_samples"
+    ver_dir:Path=ROOT_DIR/"backend"/"data"/"model_versions"
     capture_dir: Path = ROOT_DIR / "captures"
     calibration_file: Path = ROOT_DIR / "hardware" / "calibration.json"
 
@@ -154,6 +156,8 @@ class Settings:
     def ensure_dirs(self) -> None:
         """Tạo các thư mục runtime cần thiết nếu chưa tồn tại."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.train_dir.mkdir(parents=True,exist_ok=True)
+        self.ver_dir.mkdir(parents=True,exist_ok=True)
         self.capture_dir.mkdir(parents=True, exist_ok=True)
         self.calibration_file.parent.mkdir(parents=True, exist_ok=True)
 

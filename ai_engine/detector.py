@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -660,6 +661,38 @@ class NCNNYoloDetector(BaseAIDetector):
         Can.paste(res,((sz-nw)//2,(sz-nh)//2))
         return np.ascontiguousarray(np.asarray(Can,dtype=np.uint8))
 
+    def extract_feat(self,frame:np.ndarray)->tuple[np.ndarray,str]:
+        rgb_pad=self._prep_cls(frame,self.input_size)
+        if self.backend=="ncnn" and self._net is not None:
+            import ncnn
+            mat_in=ncnn.Mat.from_pixels(rgb_pad,ncnn.Mat.PixelType.PIXEL_RGB,self.input_size,self.input_size)
+            mat_in.substract_mean_normalize([],[1.0/255.0,1.0/255.0,1.0/255.0])
+            ex=self._net.create_extractor()
+            if hasattr(ex,"set_num_threads"):ex.set_num_threads(2)
+            ex.input("in0",mat_in)
+            ret,mat_ft=ex.extract("138")
+            if ret==0:
+                Feat=np.array(mat_ft,dtype=np.float32).reshape(-1)
+                if Feat.size==1280:return Feat,"ncnn"
+        if self.backend=="torchscript" and self._ts_net is not None:
+            import torch
+            arr=rgb_pad.astype(np.float32)/255.0
+            ten=torch.from_numpy(np.ascontiguousarray(np.transpose(arr,(2,0,1))[None]))
+            with torch.inference_mode():
+                sub=self._ts_net.model.model
+                l10=getattr(sub,"10")
+                act=l10.conv.act
+                h=ten
+                for idx in range(10):
+                    h=getattr(sub,str(idx))(act,h)
+                Feat=torch.flatten(l10.pool(l10.conv(h)),1)[0].cpu().numpy().astype(np.float32)
+            if Feat.size==1280:return Feat,"torchscript"
+        sm=cv2.resize(rgb_pad,(32,40),interpolation=cv2.INTER_AREA).astype(np.float32)/255.0
+        Vec=sm.mean(axis=2).reshape(-1)
+        nrm=float(np.linalg.norm(Vec))
+        if nrm>1e-6:Vec=Vec/nrm
+        return Vec.astype(np.float32),"mock-feat"
+
     def _post_cls(self,output:np.ndarray,frm_shp:tuple[int,int])->list[dict[str,Any]]:
         Probs=np.asarray(output,dtype=np.float32).reshape(-1)
         if Probs.size==0:return []
@@ -1009,6 +1042,60 @@ def _pack_prediction(
     }
 
 
+def read_head(bin_pth:Path|None=None,pt_pth:Path|None=None,num_cls:int=64,dim:int=1280)->tuple[np.ndarray,np.ndarray]:
+    b_pth=bin_pth or settings.ncnn_bin_path
+    p_pth=pt_pth or (settings.model_dir/"model.pt")
+    cnt=num_cls*dim+num_cls
+    tail=cnt*4
+    if b_pth.exists():
+        Raw=b_pth.read_bytes()
+        if len(Raw)>=tail+4:
+            off=len(Raw)-tail
+            if Raw[off-4:off]==b"\x00\x00\x00\x00":
+                Arr=np.frombuffer(Raw[off:],dtype=np.float32).copy()
+                return Arr[:num_cls*dim].reshape(num_cls,dim),Arr[num_cls*dim:]
+    if p_pth.exists():
+        try:
+            import torch
+            with open(p_pth,"rb") as f:
+                m=torch.jit.load(f,map_location="cpu")
+            Sd=dict(m.named_parameters())
+            W=Sd["model.model.10.linear.weight"].detach().cpu().numpy().astype(np.float32)
+            b=Sd["model.model.10.linear.bias"].detach().cpu().numpy().astype(np.float32)
+            if W.shape==(num_cls,dim) and b.shape==(num_cls,):return W,b
+        except Exception:pass
+    raise FileNotFoundError(f"Không đọc được trọng số head từ {b_pth}")
+def write_head(W:np.ndarray,b:np.ndarray,bin_pth:Path|None=None,pt_pth:Path|None=None)->None:
+    num_cls,dim=W.shape
+    if b.shape!=(num_cls,) or not (np.isfinite(W).all() and np.isfinite(b).all()):
+        raise ValueError("Kích thước hoặc giá trị trọng số head không hợp lệ")
+    b_pth=bin_pth or settings.ncnn_bin_path
+    p_pth=pt_pth or (settings.model_dir/"model.pt")
+    W32=np.ascontiguousarray(W,dtype=np.float32)
+    b32=np.ascontiguousarray(b,dtype=np.float32)
+    tail=(num_cls*dim+num_cls)*4
+    if b_pth.exists():
+        Raw=b_pth.read_bytes()
+        if len(Raw)<tail+4 or Raw[len(Raw)-tail-4:len(Raw)-tail]!=b"\x00\x00\x00\x00":
+            raise ValueError("Cấu trúc file model.ncnn.bin không khớp lớp linear_41")
+        New_bin=Raw[:len(Raw)-tail]+W32.tobytes()+b32.tobytes()
+        tmp_b=b_pth.with_suffix(".bin.tmp")
+        tmp_b.write_bytes(New_bin)
+        os.replace(tmp_b,b_pth)
+    if p_pth.exists():
+        try:
+            import torch
+            with open(p_pth,"rb") as f:
+                m=torch.jit.load(f,map_location="cpu")
+            Sd=dict(m.named_parameters())
+            with torch.no_grad():
+                Sd["model.model.10.linear.weight"].copy_(torch.from_numpy(W32))
+                Sd["model.model.10.linear.bias"].copy_(torch.from_numpy(b32))
+            tmp_p=p_pth.with_suffix(".pt.tmp")
+            with open(tmp_p,"wb") as f:
+                torch.jit.save(m,f)
+            os.replace(tmp_p,p_pth)
+        except ImportError:pass
 def build_detector(strategy: str | None = None) -> BaseAIDetector:
     """Factory khởi tạo AI Detector theo cấu hình AI_STRATEGY."""
     key = (strategy or settings.ai_strategy).lower()

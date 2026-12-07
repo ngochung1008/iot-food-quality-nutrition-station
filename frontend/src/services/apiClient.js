@@ -226,4 +226,40 @@ export const apiClient = {
   },
   deleteLog: (id) => request(`/api/logs/${id}`, { method: "DELETE" }),
   getAnalytics: (days = 14) => request(`/api/analytics?days=${days}`),
+
+  getAiOverview: () => request("/api/ai/overview"),
+  getAiSamples: (status = "PENDING", labelClass = "", limit = 200) => {
+    const q = new URLSearchParams();
+    if (status) q.set("status", status);
+    if (labelClass) q.set("label_class", labelClass);
+    if (limit) q.set("limit", String(limit));
+    return request(`/api/ai/samples?${q.toString()}`);
+  },
+  captureAiSample: (labelClass) =>
+    request("/api/ai/samples/capture", {
+      method: "POST",
+      body: JSON.stringify({ label_class: labelClass }),
+    }),
+  uploadAiSamples: (labelClass, files) => {
+    const fd = new FormData();
+    fd.append("label_class", labelClass);
+    for (const f of files) fd.append("files", f);
+    return request("/api/ai/samples/upload", { method: "POST", body: fd });
+  },
+  reviewAiSample: (id, payload) =>
+    request(`/api/ai/samples/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteAiSample: (id) => request(`/api/ai/samples/${id}`, { method: "DELETE" }),
+  startAiTrain: (payload) =>
+    request("/api/ai/train", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getAiTrainStatus: () => request("/api/ai/train/status"),
+  getAiVersions: () => request("/api/ai/versions"),
+  activateAiVersion: (id) =>
+    request(`/api/ai/versions/${id}/activate`, { method: "POST" }),
+  deleteAiVersion: (id) => request(`/api/ai/versions/${id}`, { method: "DELETE" }),
 };
