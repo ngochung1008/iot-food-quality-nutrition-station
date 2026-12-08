@@ -78,6 +78,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def disable_frontend_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path == "/main.js" or path.startswith(("/assets/", "/components/", "/pages/", "/services/")):
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
 # Đăng ký REST API routers
 app.include_router(auth_router)
 app.include_router(ai_router)

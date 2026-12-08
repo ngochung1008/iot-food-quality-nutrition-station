@@ -1,4 +1,5 @@
 import { apiClient } from "../services/apiClient.js";
+import { initSubtabs } from "../components/subtabs.js";
 const esc=(s)=>String(s??"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 export class AITrainingPage{
 	constructor(toast){
@@ -26,8 +27,8 @@ export class AITrainingPage{
 	async mount(rootEl){
 		this.mounted=true;
 		rootEl.innerHTML=`
-			<div style="display:flex;flex-direction:column;gap:20px;">
-				<div class="kpi-grid">
+			<div>
+				<div class="kpi-grid compact">
 					<div class="stat-tile">
 						<div class="stat-tile-label">Phiên bản mô hình đang chạy</div>
 						<div class="stat-tile-value" id="ai-kpi-active">YOLO26n-cls v5</div>
@@ -49,6 +50,12 @@ export class AITrainingPage{
 						<div class="stat-tile-sub">Chuyển đổi nóng không cần khởi động lại</div>
 					</div>
 				</div>
+				<div class="subtab-bar" role="tablist" aria-label="Phân khu huấn luyện AI">
+					<button class="subtab-btn active" data-subtab="data" type="button">Dữ liệu &amp; Class mới</button>
+					<button class="subtab-btn" data-subtab="train" type="button">Huấn luyện trên Pi</button>
+					<button class="subtab-btn" data-subtab="versions" type="button">Phiên bản mô hình</button>
+				</div>
+				<section class="subtab-panel" data-subtab="data" style="display:flex;flex-direction:column;gap:14px;">
 				<div class="card">
 					<div class="card-head">
 						<h3 class="card-title">Thêm Class Thực Phẩm Mới</h3>
@@ -117,7 +124,7 @@ export class AITrainingPage{
 								<label for="ai-class-select" style="display:block;font-size:14.5px;font-weight:700;margin-bottom:4px;">Chọn loại thực phẩm cần gán nhãn</label>
 								<select id="ai-class-select" class="select" style="width:100%;"></select>
 							</div>
-							<div class="camera-box">
+							<div class="camera-box camera-compact">
 								<img src="/video_feed" alt="Camera trạm cân trực tiếp" />
 							</div>
 							<div style="display:flex;flex-wrap:wrap;gap:10px;">
@@ -135,73 +142,88 @@ export class AITrainingPage{
 					</div>
 					<div class="card">
 						<div class="card-head">
-							<h3 class="card-title">Huấn Luyện Tinh Chỉnh Trên Thiết Bị</h3>
-							<span id="ai-job-badge" class="badge badge-neutral">Sẵn sàng</span>
-						</div>
-						<div style="display:flex;flex-direction:column;gap:14px;">
-							<p style="margin:0;font-size:15px;color:var(--text-secondary);">
-								Hệ thống dùng chính NCNN rút trích đặc trưng trên Raspberry Pi 4, tự mở rộng đầu ra cho class mới từ 1 ảnh trở lên và giữ ổn định 64 lớp cũ.
-							</p>
-							<details class="ai-adv-box">
-								<summary>Cài đặt nâng cao</summary>
-								<div class="ai-adv-grid">
-									<div>
-										<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Tên phiên bản mới</label>
-										<input id="ai-cfg-name" class="input" style="width:100%;" placeholder="Tự động theo thời gian nếu để trống" />
-									</div>
-									<div>
-										<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Phiên bản nền xuất phát</label>
-										<select id="ai-cfg-base" class="select" style="width:100%;"></select>
-									</div>
-									<div>
-										<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Số Epoch (1 - 100)</label>
-										<input id="ai-cfg-epochs" type="number" class="input" style="width:100%;" value="25" min="1" max="100" />
-									</div>
-									<div>
-										<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Learning rate</label>
-										<input id="ai-cfg-lr" type="number" class="input" style="width:100%;" value="0.001" step="0.0002" min="0.00001" max="0.1" />
-									</div>
-									<div>
-										<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Hệ số giữ tri thức cũ</label>
-										<input id="ai-cfg-anchor" type="number" class="input" style="width:100%;" value="0.05" step="0.01" min="0" max="5" />
-									</div>
-									<div>
-										<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Tỷ lệ kiểm chứng (Val)</label>
-										<input id="ai-cfg-val" type="number" class="input" style="width:100%;" value="0.2" step="0.05" min="0" max="0.5" />
-									</div>
-								</div>
-								<label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px;font-weight:600;">
-									<input id="ai-cfg-auto" type="checkbox" /> Tự động kích hoạt nếu độ chính xác tập kiểm chứng tăng hoặc giữ nguyên
-								</label>
-							</details>
-							<button id="btn-ai-train" class="btn btn-lg btn-primary" type="button">Bắt đầu Fine-tune</button>
-							<div>
-								<div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600;margin-bottom:6px;">
-									<span id="ai-job-msg">Chưa chạy lượt huấn luyện nào</span>
-									<span id="ai-job-pct" class="tabular-nums">0%</span>
-								</div>
-								<div class="ai-progress-track">
-									<div id="ai-job-bar" class="ai-progress-fill" style="width:0%;"></div>
-								</div>
+							<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+								<h3 class="card-title">Kho Dữ Liệu Mẫu</h3>
+								<button id="tab-sam-pending" class="btn btn-sm btn-primary" type="button">Chờ duyệt</button>
+								<button id="tab-sam-approved" class="btn btn-sm btn-outline" type="button">Đã duyệt</button>
 							</div>
-							<div id="ai-job-logs" class="ai-log-box">Sẵn sàng nhận lệnh huấn luyện.</div>
+							<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+								<select id="ai-sam-filter" class="select" style="min-height:36px;"></select>
+								<button id="btn-ai-refresh-sam" class="btn btn-sm btn-outline" type="button">Làm mới</button>
+							</div>
 						</div>
+						<div id="ai-samples-grid" class="ai-sample-grid" style="max-height:460px;overflow-y:auto;"></div>
 					</div>
 				</div>
-				<div class="card">
-					<div class="card-head">
-						<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-							<h3 class="card-title">Hàng Chờ Duyệt &amp; Kho Dữ Liệu Huấn Luyện</h3>
-							<button id="tab-sam-pending" class="btn btn-sm btn-primary" type="button">Chờ duyệt</button>
-							<button id="tab-sam-approved" class="btn btn-sm btn-outline" type="button">Đã duyệt</button>
+				</section>
+				<section class="subtab-panel is-hidden" data-subtab="train">
+					<div class="grid-2">
+						<div class="card">
+							<div class="card-head">
+								<h3 class="card-title">Huấn Luyện Tinh Chỉnh Trên Thiết Bị</h3>
+								<span class="badge badge-info">NCNN Edge</span>
+							</div>
+							<div style="display:flex;flex-direction:column;gap:14px;flex:1;">
+								<p style="margin:0;font-size:15px;color:var(--text-secondary);">
+									Hệ thống dùng chính NCNN rút trích đặc trưng trên Raspberry Pi 4, tự mở rộng đầu ra cho class mới từ 1 ảnh trở lên và giữ ổn định 64 lớp cũ.
+								</p>
+								<details class="ai-adv-box" open>
+									<summary>Cài đặt nâng cao</summary>
+									<div class="ai-adv-grid">
+										<div>
+											<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Tên phiên bản mới</label>
+											<input id="ai-cfg-name" class="input" style="width:100%;" placeholder="Tự động theo thời gian nếu để trống" />
+										</div>
+										<div>
+											<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Phiên bản nền xuất phát</label>
+											<select id="ai-cfg-base" class="select" style="width:100%;"></select>
+										</div>
+										<div>
+											<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Số Epoch (1 - 100)</label>
+											<input id="ai-cfg-epochs" type="number" class="input" style="width:100%;" value="25" min="1" max="100" />
+										</div>
+										<div>
+											<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Learning rate</label>
+											<input id="ai-cfg-lr" type="number" class="input" style="width:100%;" value="0.001" step="0.0002" min="0.00001" max="0.1" />
+										</div>
+										<div>
+											<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Hệ số giữ tri thức cũ</label>
+											<input id="ai-cfg-anchor" type="number" class="input" style="width:100%;" value="0.05" step="0.01" min="0" max="5" />
+										</div>
+										<div>
+											<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Tỷ lệ kiểm chứng (Val)</label>
+											<input id="ai-cfg-val" type="number" class="input" style="width:100%;" value="0.2" step="0.05" min="0" max="0.5" />
+										</div>
+									</div>
+									<label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px;font-weight:600;">
+										<input id="ai-cfg-auto" type="checkbox" /> Tự động kích hoạt nếu độ chính xác tập kiểm chứng tăng hoặc giữ nguyên
+									</label>
+								</details>
+								<button id="btn-ai-train" class="btn btn-lg btn-primary" type="button" style="margin-top:auto;">Bắt đầu Fine-tune</button>
+							</div>
 						</div>
-						<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-							<select id="ai-sam-filter" class="select" style="min-height:38px;"></select>
-							<button id="btn-ai-refresh-sam" class="btn btn-sm btn-outline" type="button">Làm mới</button>
+
+						<div class="card">
+							<div class="card-head">
+								<h3 class="card-title">Tiến Trình &amp; Nhật Ký Huấn Luyện</h3>
+								<span id="ai-job-badge" class="badge badge-neutral">Sẵn sàng</span>
+							</div>
+							<div style="display:flex;flex-direction:column;gap:14px;flex:1;">
+								<div>
+									<div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600;margin-bottom:6px;">
+										<span id="ai-job-msg">Chưa chạy lượt huấn luyện nào</span>
+										<span id="ai-job-pct" class="tabular-nums">0%</span>
+									</div>
+									<div class="ai-progress-track">
+										<div id="ai-job-bar" class="ai-progress-fill" style="width:0%;"></div>
+									</div>
+								</div>
+								<div id="ai-job-logs" class="ai-log-box" style="flex:1;min-height:220px;">Sẵn sàng nhận lệnh huấn luyện.</div>
+							</div>
 						</div>
 					</div>
-					<div id="ai-samples-grid" class="ai-sample-grid"></div>
-				</div>
+				</section>
+				<section class="subtab-panel is-hidden" data-subtab="versions">
 				<div class="card">
 					<div class="card-head">
 						<h3 class="card-title">Quản Lý Phiên Bản Mô Hình</h3>
@@ -226,8 +248,10 @@ export class AITrainingPage{
 						</table>
 					</div>
 				</div>
+				</section>
 			</div>
 		`;
+		initSubtabs(rootEl,"data");
 		this._bindEvents();
 		await this.refreshAll();
 	}

@@ -3,6 +3,7 @@
  */
 import { renderHardwareStatus } from "../components/HardwareStatus.js";
 import { apiClient } from "../services/apiClient.js";
+import { initSubtabs } from "../components/subtabs.js";
 
 export class DiagnosticsPage {
   constructor(toast) {
@@ -12,9 +13,17 @@ export class DiagnosticsPage {
 
   async mount(rootEl) {
     rootEl.innerHTML = `
-      <div style="display:flex; flex-direction:column; gap:18px;">
-        <div id="hw-diagram-slot"></div>
+      <div>
+        <div class="subtab-bar" role="tablist" aria-label="Phân khu phần cứng">
+          <button class="subtab-btn active" data-subtab="hardware" type="button">Thiết bị &amp; Sơ đồ GPIO</button>
+          <button class="subtab-btn" data-subtab="calibrate" type="button">Hiệu chuẩn cân &amp; Test LCD</button>
+        </div>
 
+        <section class="subtab-panel" data-subtab="hardware">
+          <div id="hw-diagram-slot"></div>
+        </section>
+
+        <section class="subtab-panel is-hidden" data-subtab="calibrate">
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
@@ -78,9 +87,11 @@ export class DiagnosticsPage {
             </div>
           </div>
         </div>
+        </section>
       </div>
     `;
 
+    initSubtabs(rootEl, "hardware");
     const savedPin = localStorage.getItem("station_admin_pin") || "";
     const pinEl = document.getElementById("admin-pin-input");
     if (pinEl) pinEl.value = savedPin;

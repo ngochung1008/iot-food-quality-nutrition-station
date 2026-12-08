@@ -3,20 +3,18 @@
  */
 export function renderNutritionTable(container) {
   container.innerHTML = `
-    <div class="card">
-      <div class="card-head">
-        <h3 class="card-title">Định Lượng Dinh Dưỡng Theo Khối Lượng Cân</h3>
-        <span id="nt-edible-badge" class="badge badge-info">Phần ăn được: 100%</span>
-      </div>
-
-      <div id="nt-quality-banner" class="status-banner success">
-        <div style="font-size:17px; font-weight:700;" id="nt-quality-title">Sẵn sàng tiếp nhận thực phẩm</div>
-        <div style="font-size:15px; margin-top:4px;" id="nt-quality-desc">
-          Hệ thống tự động quy đổi Calories, Protein, Lipid, Carbohydrate và vi chất theo khối lượng cân được.
+    <div>
+      <div id="nt-quality-banner" class="status-banner success" style="padding:10px 14px; margin-bottom:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div style="font-size:15px; font-weight:700;" id="nt-quality-title">Sẵn sàng tiếp nhận thực phẩm</div>
+          <span id="nt-edible-badge" class="badge badge-info">Phần ăn được: 100%</span>
+        </div>
+        <div style="font-size:13.5px; margin-top:4px;" id="nt-quality-desc">
+          Quy đổi Calories, Protein, Lipid, Carbohydrate và vi chất theo khối lượng cân được.
         </div>
       </div>
 
-      <div class="macro-grid">
+      <div class="macro-grid" style="margin-bottom:12px;">
         <div class="macro-card">
           <div class="macro-label">Năng lượng</div>
           <div class="macro-val tabular-nums" id="nt-kcal">0.0 kcal</div>
@@ -87,6 +85,7 @@ export function updateNutritionTable(snapshot) {
     qTitle.textContent = "Sẵn sàng tiếp nhận thực phẩm";
     qDesc.textContent = "Đặt thực phẩm từ 15g trở lên để kiểm định chất lượng và tính dinh dưỡng.";
     if (edibleBadge) edibleBadge.textContent = "Phần ăn được: 100%";
+    setText("nt-summary-line", "Dinh dưỡng: 0.0 kcal | Đạm: 0g · Béo: 0g · Bột: 0g");
     setText("nt-kcal", "0.0 kcal");
     setText("nt-kcal-pct", "0% (2000 kcal)");
     setText("nt-protein", "0.0 g");
@@ -117,6 +116,10 @@ export function updateNutritionTable(snapshot) {
     edibleBadge.textContent = `Phần ăn được: ${nut.edible_portion_percent || 100}% (${nut.edible_gram || 0}g)`;
   }
 
+  setText(
+    "nt-summary-line",
+    `Dinh dưỡng (${insp.food_name_vi || insp.detected_class || "Mẫu"}): ${Number(act.energy_kcal || 0).toFixed(1)} kcal | Đạm: ${Number(act.protein_g || 0).toFixed(1)}g · Béo: ${Number(act.fat_g || 0).toFixed(1)}g · Bột: ${Number(act.carbohydrate_g || 0).toFixed(1)}g`
+  );
   setText("nt-kcal", `${Number(act.energy_kcal || 0).toFixed(1)} kcal`);
   setText("nt-kcal-pct", `${pct.kcal_pct || 0}% (2000 kcal)`);
   setText("nt-protein", `${Number(act.protein_g || 0).toFixed(1)} g`);

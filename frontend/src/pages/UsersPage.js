@@ -21,7 +21,7 @@ export class UsersPage {
             <span class="badge badge-success">RBAC Security</span>
           </div>
 
-          <form id="create-user-form" style="display:grid; grid-template-columns:1fr 1fr 1.2fr 1fr auto; gap:10px; align-items:end;">
+          <form id="create-user-form" class="user-create-grid">
             <div>
               <label style="display:block; font-size:14px; font-weight:700; color:var(--text-muted); margin-bottom:4px;">Tên đăng nhập</label>
               <input id="u-username" class="input" style="width:100%;" placeholder="vd: beppho1" required />

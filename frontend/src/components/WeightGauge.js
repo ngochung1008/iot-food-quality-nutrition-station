@@ -6,114 +6,83 @@ export function renderWeightGauge(container) {
   container.innerHTML = `
     <div class="card">
       <div class="card-head">
-        <h3 class="card-title">Cân Trọng Lượng &amp; Tiến Trình Kiểm Định</h3>
-        <span id="wg-online-badge" class="badge badge-success">
-          <span class="dot dot-ok"></span> HX711 Online
-        </span>
+        <h3 class="card-title">Cân Trọng Lượng</h3>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <span id="wg-online-badge" class="status-chip badge-success">
+            <span class="dot dot-ok"></span> HX711
+          </span>
+          <span id="wg-calib-badge" class="status-chip badge-success">Đã hiệu chuẩn</span>
+        </div>
       </div>
 
-      <div id="wg-state-bar" class="pos-state-bar is-idle">
+      <div id="wg-state-bar" class="pos-state-bar is-idle" style="padding:8px 12px; font-size:13.5px; margin-bottom:10px;">
         <span class="pos-state-dot"></span>
         <span id="wg-state-text">Chờ đặt hàng lên đĩa cân (tối thiểu 15g)</span>
       </div>
 
-      <div class="scale-stepper-grid">
-        <!-- Cột trái: Số cân lớn + Nút thao tác POS cảm ứng -->
-        <div style="display:flex; flex-direction:column; gap:14px;">
-          <div class="weight-panel">
-            <div style="font-size:15px; font-weight:600; color:var(--text-muted); margin-bottom:6px;">
-              Trọng lượng đĩa cân
-            </div>
-            <div>
-              <span id="wg-grams" class="weight-hero tabular-nums">0.0</span>
-              <span class="weight-unit">g</span>
-            </div>
-            <div id="wg-kg" class="tabular-nums" style="font-size:16px; font-weight:600; color:var(--text-secondary); margin-top:4px;">
-              0.000 kg
-            </div>
-            <div style="margin-top:12px; display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
-              <span id="wg-stable-badge" class="badge badge-neutral">Chờ đặt thực phẩm</span>
-              <span id="wg-calib-badge" class="badge badge-success">Đã hiệu chuẩn</span>
-            </div>
+      <div style="display:flex; flex-direction:column; gap:10px; flex:1;">
+        <div class="weight-panel compact">
+          <div>
+            <span id="wg-grams" class="weight-hero tabular-nums">0.0</span>
+            <span class="weight-unit">g</span>
           </div>
-
-          <div class="scale-actions-grid">
-            <button id="btn-tare" class="btn btn-pos btn-outline" type="button">
-              Trừ bì (Tare)
-            </button>
-            <button id="btn-rescan" class="btn btn-pos btn-primary" type="button">
-              Quét lại
-            </button>
-            <button id="btn-manual-confirm" class="btn btn-pos btn-green" type="button">
-              Chốt phiếu
-            </button>
-            <button id="btn-reset-session" class="btn btn-pos btn-outline" type="button">
-              Reset phiên
-            </button>
-          </div>
-
-          <button id="btn-reject-goods" class="btn btn-pos btn-danger" style="width:100%;" type="button">
-            Từ chối hàng (Không đạt cảm quan)
-          </button>
-
-          <div id="wg-reject-panel" class="reject-panel" style="display:none;">
-            <div style="font-size:15px; font-weight:700; color:#7F1D1D; margin-bottom:8px;">
-              Chọn lý do từ chối nhập kho
-            </div>
-            <select id="reject-reason-select" class="select" style="width:100%; margin-bottom:8px;">
-              <option value="Hàng dập nát / ôi thiu">Hàng dập nát / ôi thiu</option>
-              <option value="Sai chủng loại / quy cách">Sai chủng loại / quy cách</option>
-              <option value="Không đạt vệ sinh">Không đạt vệ sinh</option>
-            </select>
-            <input id="reject-note-input" class="input" style="width:100%; margin-bottom:10px;" placeholder="Ghi chú thêm (tùy chọn)..." />
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button id="btn-confirm-reject" class="btn btn-sm btn-danger" type="button">
-                Ghi nhận từ chối (Không nhập kho)
-              </button>
-              <button id="btn-cancel-reject" class="btn btn-sm btn-outline" type="button">
-                Hủy
-              </button>
-            </div>
-          </div>
-
-          <div id="wg-reset-order-prompt" style="display:none; background:var(--bg-muted); border:1px solid var(--border-strong); border-radius:8px; padding:12px 14px;">
-            <div id="wg-reset-order-msg" style="font-size:15px; font-weight:600; color:var(--text-primary); margin-bottom:10px;">
-              Phiếu hiện tại đã có nguyên liệu tích xanh. Reset lại tích xanh để demo lại?
-            </div>
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-              <button id="btn-reset-active-order" class="btn btn-sm btn-primary" type="button">
-                Reset tích xanh phiếu này
-              </button>
-              <button id="btn-dismiss-reset-prompt" class="btn btn-sm btn-outline" type="button">
-                Giữ nguyên phiếu
-              </button>
-            </div>
+          <div style="display:flex; justify-content:center; align-items:center; gap:10px; margin-top:6px; flex-wrap:wrap;">
+            <span id="wg-kg" class="tabular-nums weight-kg">0.000 kg</span>
+            <span id="wg-stable-badge" class="status-chip badge-neutral">Đĩa cân trống</span>
           </div>
         </div>
 
-        <!-- Cột phải: Quy trình 4 bước dọc với ô tích tròn -->
-        <div>
-          <div style="font-size:15px; font-weight:700; color:var(--text-secondary); margin-bottom:10px;">
-            Trạng thái tự động 4 bước
+        <div class="scale-actions-grid compact">
+          <button id="btn-tare" class="btn btn-pos btn-outline" type="button">
+            Trừ bì (Tare)
+          </button>
+          <button id="btn-rescan" class="btn btn-pos btn-primary" type="button">
+            Quét lại
+          </button>
+          <button id="btn-manual-confirm" class="btn btn-pos btn-green" type="button">
+            Chốt phiếu
+          </button>
+          <button id="btn-reset-session" class="btn btn-pos btn-outline" type="button">
+            Reset phiên
+          </button>
+        </div>
+
+        <button id="btn-reject-goods" class="btn btn-pos compact btn-danger" style="width:100%;" type="button">
+          Từ chối hàng (Không đạt)
+        </button>
+
+        <div id="wg-reject-panel" class="reject-panel" style="display:none;">
+          <div style="font-size:14px; font-weight:700; color:#7F1D1D; margin-bottom:8px;">
+            Chọn lý do từ chối nhập kho
           </div>
-          <ol class="v-stepper" id="v-stepper">
-            <li class="v-step" data-step-num="1">
-              <span class="v-step-circle"><span class="step-idx">1</span><span class="tick-mark"></span></span>
-              <span class="v-step-text">1. Đặt thực phẩm lên đĩa cân</span>
-            </li>
-            <li class="v-step" data-step-num="2">
-              <span class="v-step-circle"><span class="step-idx">2</span><span class="tick-mark"></span></span>
-              <span class="v-step-text">2. Cân ổn định trọng lượng</span>
-            </li>
-            <li class="v-step" data-step-num="3">
-              <span class="v-step-circle"><span class="step-idx">3</span><span class="tick-mark"></span></span>
-              <span class="v-step-text">3. AI nhận diện &amp; kiểm định chất lượng</span>
-            </li>
-            <li class="v-step" data-step-num="4">
-              <span class="v-step-circle"><span class="step-idx">4</span><span class="tick-mark"></span></span>
-              <span class="v-step-text">4. Đối chiếu phiếu &amp; tích xanh hoàn thành</span>
-            </li>
-          </ol>
+          <select id="reject-reason-select" class="select" style="width:100%; margin-bottom:8px;">
+            <option value="Hàng dập nát / ôi thiu">Hàng dập nát / ôi thiu</option>
+            <option value="Sai chủng loại / quy cách">Sai chủng loại / quy cách</option>
+            <option value="Không đạt vệ sinh">Không đạt vệ sinh</option>
+          </select>
+          <input id="reject-note-input" class="input" style="width:100%; margin-bottom:10px;" placeholder="Ghi chú thêm (tùy chọn)..." />
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="btn-confirm-reject" class="btn btn-sm btn-danger" type="button">
+              Ghi nhận từ chối
+            </button>
+            <button id="btn-cancel-reject" class="btn btn-sm btn-outline" type="button">
+              Hủy
+            </button>
+          </div>
+        </div>
+
+        <div id="wg-reset-order-prompt" style="display:none; background:var(--bg-muted); border:1px solid var(--border-strong); border-radius:8px; padding:10px 12px;">
+          <div id="wg-reset-order-msg" style="font-size:14px; font-weight:600; color:var(--text-primary); margin-bottom:8px;">
+            Phiếu hiện tại đã có nguyên liệu tích xanh. Reset lại tích xanh để demo lại?
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="btn-reset-active-order" class="btn btn-sm btn-primary" type="button">
+              Reset tích xanh phiếu này
+            </button>
+            <button id="btn-dismiss-reset-prompt" class="btn btn-sm btn-outline" type="button">
+              Giữ nguyên phiếu
+            </button>
+          </div>
         </div>
       </div>
     </div>

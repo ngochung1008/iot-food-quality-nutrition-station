@@ -42,30 +42,52 @@ export class LiveStationPage {
     }
 
     rootEl.innerHTML = `
-      <div class="session-control-bar">
-        <div class="session-bar-left">
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+      <div class="station-strip">
+        <div class="station-strip-top">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;">
             <span id="session-status-badge" class="badge badge-neutral">CHƯA MỞ PHIÊN</span>
             <span id="session-workflow-badge" class="badge badge-info">Luồng 1: Tự động</span>
             <button id="btn-toggle-free-mode" class="btn btn-sm btn-outline" type="button">
-              Chế độ tự do: Tắt
+              Tự do: Tắt
             </button>
+            <span id="session-live-metrics" class="session-metrics-line tabular-nums" style="font-size:13.5px;">
+              Bấm Bắt đầu phiên (BTN 2) hoặc Nhận diện ngay (BTN 3).
+            </span>
           </div>
-          <div id="session-live-metrics" class="session-metrics-line tabular-nums">
-            Chưa mở phiên — Bấm Bắt đầu phiên (BTN 2) hoặc Nhận diện ngay (BTN 3).
+
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <details class="tech-drawer">
+              <summary>3 Đèn LED</summary>
+              <div class="tech-drawer-body led-cluster" aria-label="Trạng thái 3 đèn LED GPIO">
+                <span class="led-pill"><span id="station-led-status" class="led-dot led-blue"></span> Phiên</span>
+                <span class="led-pill"><span id="station-led-success" class="led-dot led-green"></span> Đạt</span>
+                <span class="led-pill"><span id="station-led-alert" class="led-dot led-red"></span> Cảnh báo</span>
+              </div>
+            </details>
+            <button id="btn-toggle-session" class="btn btn-sm btn-green" style="min-height:40px; padding:6px 14px;" type="button">
+              Bắt đầu phiên (BTN 2)
+            </button>
           </div>
         </div>
 
-        <div class="session-bar-right">
-          <div class="led-cluster" aria-label="Trạng thái 3 đèn LED GPIO">
-            <span class="led-pill"><span id="station-led-status" class="led-dot led-blue"></span> LED Phiên</span>
-            <span class="led-pill"><span id="station-led-success" class="led-dot led-green"></span> LED Đạt chuẩn</span>
-            <span class="led-pill"><span id="station-led-alert" class="led-dot led-red"></span> LED Cảnh báo</span>
-          </div>
-          <button id="btn-toggle-session" class="btn btn-lg btn-green" type="button">
-            Bắt đầu phiên (BTN 2)
-          </button>
-        </div>
+        <ol class="h-stepper" id="v-stepper">
+          <li class="v-step" data-step-num="1">
+            <span class="v-step-circle"><span class="step-idx">1</span><span class="tick-mark"></span></span>
+            <span class="v-step-text">1. Đặt hàng</span>
+          </li>
+          <li class="v-step" data-step-num="2">
+            <span class="v-step-circle"><span class="step-idx">2</span><span class="tick-mark"></span></span>
+            <span class="v-step-text">2. Ổn định cân</span>
+          </li>
+          <li class="v-step" data-step-num="3">
+            <span class="v-step-circle"><span class="step-idx">3</span><span class="tick-mark"></span></span>
+            <span class="v-step-text">3. AI kiểm định</span>
+          </li>
+          <li class="v-step" data-step-num="4">
+            <span class="v-step-circle"><span class="step-idx">4</span><span class="tick-mark"></span></span>
+            <span class="v-step-text">4. Tích xanh phiếu</span>
+          </li>
+        </ol>
       </div>
 
       <div id="session-summary-modal" class="session-modal-backdrop" style="display:none;">
@@ -86,24 +108,22 @@ export class LiveStationPage {
       </div>
 
       <div class="station-pos-grid">
-        <!-- Cột trái (55%): Khu vực Cân & Nhận diện trực tiếp -->
         <div class="col-stack">
-          <div id="camera-card-slot"></div>
-          <div id="weight-gauge-slot"></div>
-          <div id="nutrition-table-slot"></div>
+          <div class="cockpit-pair">
+            <div id="camera-card-slot"></div>
+            <div id="weight-gauge-slot"></div>
+          </div>
         </div>
 
-        <!-- Cột phải (45%): Danh Sách Nguyên Liệu Cần Nhập (Từ Nhà Bếp) -->
         <div class="col-stack">
           <div class="card">
-            <div class="card-head" style="flex-direction:column; align-items:stretch; gap:12px;">
-              <h3 class="card-title">Danh Sách Nguyên Liệu Cần Nhập</h3>
-              <div class="order-picker-bar">
-                <select id="station-order-select" class="select order-picker-select"></select>
-                <button id="btn-reload-orders" class="btn btn-sm btn-outline" style="flex-shrink:0;" type="button">Tải lại</button>
+            <div class="card-head" style="flex-direction:column; align-items:stretch; gap:8px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <h3 class="card-title">Phiếu Yêu Cầu Nguyên Liệu</h3>
+                <button id="btn-reload-orders" class="btn btn-sm btn-outline" style="min-height:34px; padding:4px 10px;" type="button">Đồng bộ</button>
               </div>
-              <div class="order-actions-row">
-                <button id="btn-reload-orders-2" class="btn btn-sm btn-outline" type="button">Đồng bộ phiếu</button>
+              <div class="order-picker-bar">
+                <select id="station-order-select" class="select order-picker-select" style="min-height:38px; font-size:14.5px;"></select>
               </div>
             </div>
 
@@ -125,12 +145,12 @@ export class LiveStationPage {
             <div id="extra-item-banner-slot"></div>
             <div id="order-banner-slot"></div>
 
-            <div class="table-wrap">
+            <div class="table-wrap checklist-scroll">
               <table class="checklist-table">
                 <thead>
                   <tr>
                     <th>Tích</th>
-                    <th>Tên nguyên liệu</th>
+                    <th>Nguyên liệu</th>
                     <th>Chuẩn (g)</th>
                     <th>Đơn giá</th>
                     <th>Thực cân (g)</th>
@@ -144,6 +164,13 @@ export class LiveStationPage {
           </div>
         </div>
       </div>
+
+      <details class="nutrition-expander">
+        <summary>
+          <span id="nt-summary-line">Dinh dưỡng: 0.0 kcal | Đạm: 0g · Béo: 0g · Bột: 0g</span>
+        </summary>
+        <div id="nutrition-table-slot"></div>
+      </details>
     `;
 
     renderLiveCameraCard(document.getElementById("camera-card-slot"), this.foodsList);
@@ -206,33 +233,16 @@ export class LiveStationPage {
     const isDone = order.status === "COMPLETED";
 
     summaryEl.innerHTML = `
-      <div style="background:var(--bg-muted); border:1px solid var(--border); border-radius:var(--radius-sm); padding:16px; margin-bottom:16px;">
-        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
-          <div>
-            <div style="font-size:18px; font-weight:700; color:var(--text-primary);">${order.title}</div>
-            <div style="font-size:15px; color:var(--text-secondary); margin-top:4px;">
-              Ngày: <strong>${order.meal_date}</strong> | Ca: <strong>${order.meal_shift}</strong>
-            </div>
-          </div>
+      <div style="background:var(--bg-muted); border:1px solid var(--border); border-radius:var(--radius-sm); padding:10px 12px; margin-bottom:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div style="font-size:15px; font-weight:700; color:var(--text-primary);">${order.title}</div>
           <span class="badge ${isDone ? "badge-success" : "badge-info"}">${order.order_code}</span>
         </div>
-
-        <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; margin-top:14px;">
-          <div style="background:#FFFFFF; padding:10px 12px; border-radius:8px; border:1px solid var(--border);">
-            <div style="font-size:14px; color:var(--text-muted); font-weight:600;">Tổng suất ăn</div>
-            <div class="tabular-nums" style="font-size:18px; font-weight:700;">${order.servings} suất</div>
-          </div>
-          <div style="background:#FFFFFF; padding:10px 12px; border-radius:8px; border:1px solid var(--border);">
-            <div style="font-size:14px; color:var(--text-muted); font-weight:600;">Mục tiêu Calo/suất</div>
-            <div class="tabular-nums" style="font-size:18px; font-weight:700;">${kcalPerServing} / ${targetKcal} kcal</div>
-          </div>
-          <div style="background:#FFFFFF; padding:10px 12px; border-radius:8px; border:1px solid var(--border);">
-            <div style="font-size:14px; color:var(--text-muted); font-weight:600;">Tiến độ nhập</div>
-            <div class="tabular-nums" style="font-size:18px; font-weight:700; color:var(--brand);">${order.progress.completed} / ${order.progress.total} món</div>
-          </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:6px; font-size:13.5px; color:var(--text-secondary);">
+          <span>${order.meal_date} · ${order.meal_shift} · <strong>${order.servings} suất</strong> (${kcalPerServing}/${targetKcal} kcal)</span>
+          <strong class="tabular-nums" style="color:var(--brand);">${order.progress.completed}/${order.progress.total} món</strong>
         </div>
-
-        <div class="progress-track">
+        <div class="progress-track" style="margin-top:8px;">
           <div class="progress-fill" style="width:${order.progress.percent}%;"></div>
         </div>
       </div>
@@ -864,13 +874,15 @@ export class LiveStationPage {
     const freeBtn = document.getElementById("btn-toggle-free-mode");
     if (freeBtn) {
       freeBtn.className = freeMode ? "btn btn-sm btn-green" : "btn btn-sm btn-outline";
-      freeBtn.textContent = freeMode ? "Chế độ tự do: Bật" : "Chế độ tự do: Tắt";
+      freeBtn.textContent = freeMode ? "Tự do: Bật" : "Tự do: Tắt";
     }
 
     const toggleBtn = document.getElementById("btn-toggle-session");
     if (toggleBtn) {
-      toggleBtn.className = isActive ? "btn btn-lg btn-primary" : "btn btn-lg btn-green";
-      toggleBtn.textContent = isActive ? "Kết thúc & Tổng kết phiên" : "Bắt đầu phiên (BTN 2)";
+      toggleBtn.className = isActive ? "btn btn-sm btn-primary" : "btn btn-sm btn-green";
+      toggleBtn.style.minHeight = "40px";
+      toggleBtn.style.padding = "6px 14px";
+      toggleBtn.textContent = isActive ? "Kết thúc phiên" : "Bắt đầu phiên (BTN 2)";
     }
 
     const metricsEl = document.getElementById("session-live-metrics");
