@@ -190,6 +190,8 @@ CREATE TABLE IF NOT EXISTS ai_versions (
     val_loss_after REAL,
     probe_top1_class TEXT DEFAULT '',
     probe_top1_conf REAL NOT NULL DEFAULT 0.0,
+    num_classes INTEGER NOT NULL DEFAULT 64,
+    classes_json TEXT NOT NULL DEFAULT '[]',
     metrics_json TEXT NOT NULL DEFAULT '{}',
     is_active INTEGER NOT NULL DEFAULT 0,
     is_base INTEGER NOT NULL DEFAULT 0,

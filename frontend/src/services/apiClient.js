@@ -228,6 +228,14 @@ export const apiClient = {
   getAnalytics: (days = 14) => request(`/api/analytics?days=${days}`),
 
   getAiOverview: () => request("/api/ai/overview"),
+  getAiClasses: () => request("/api/ai/classes"),
+  createAiClass: (payload) =>
+    request("/api/ai/classes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteAiClass: (foodId) =>
+    request(`/api/ai/classes/${foodId}`, { method: "DELETE" }),
   getAiSamples: (status = "PENDING", labelClass = "", limit = 200) => {
     const q = new URLSearchParams();
     if (status) q.set("status", status);

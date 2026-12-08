@@ -20,17 +20,11 @@ export class AITrainingPage{
 			this.pollTimer=null;
 		}
 	}
+	_clsOptions(selected=""){
+		return this.foods.map((f)=>`<option value="${esc(f.class_name)}" ${f.class_name===selected?"selected":""}>${esc(f.vietnamese_name)} (${esc(f.class_name)})${f.is_custom?" [Mới]":""}</option>`).join("");
+	}
 	async mount(rootEl){
 		this.mounted=true;
-		try{
-			this.foods=await apiClient.getFoods();
-		}catch{
-			this.foods=[];
-		}
-		if(!this.foods.some((f)=>f.class_name===this.selectedClass)&&this.foods.length){
-			this.selectedClass=this.foods[0].class_name;
-		}
-		const clsOpts=this.foods.map((f)=>`<option value="${esc(f.class_name)}">${esc(f.vietnamese_name)} (${esc(f.class_name)})</option>`).join("");
 		rootEl.innerHTML=`
 			<div style="display:flex;flex-direction:column;gap:20px;">
 				<div class="kpi-grid">
@@ -55,16 +49,73 @@ export class AITrainingPage{
 						<div class="stat-tile-sub">Chuyển đổi nóng không cần khởi động lại</div>
 					</div>
 				</div>
+				<div class="card">
+					<div class="card-head">
+						<h3 class="card-title">Thêm Class Thực Phẩm Mới</h3>
+						<span class="badge badge-info" id="ai-cls-total-badge">64 lớp</span>
+					</div>
+					<form id="ai-new-class-form" style="display:flex;flex-direction:column;gap:12px;">
+						<div style="display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end;">
+							<div>
+								<label for="ai-new-en" style="display:block;font-size:14px;font-weight:700;margin-bottom:4px;">Tên nhãn AI (bắt buộc)</label>
+								<input id="ai-new-en" class="input" style="width:100%;" placeholder="vd: Tofu, Salmon, Duck" required />
+							</div>
+							<div>
+								<label for="ai-new-vi" style="display:block;font-size:14px;font-weight:700;margin-bottom:4px;">Tên tiếng Việt (tùy chọn)</label>
+								<input id="ai-new-vi" class="input" style="width:100%;" placeholder="vd: Đậu phụ, Cá hồi" />
+							</div>
+							<button class="btn btn-green" type="submit">+ Thêm class mới</button>
+						</div>
+						<details class="ai-adv-box">
+							<summary>Thông số dinh dưỡng &amp; đơn giá tùy chọn (per 100g)</summary>
+							<div class="ai-adv-grid">
+								<div>
+									<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Nhóm thực phẩm</label>
+									<input id="ai-new-grp" class="input" style="width:100%;" value="Thực phẩm mới" />
+								</div>
+								<div>
+									<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Đơn giá (đ/kg)</label>
+									<input id="ai-new-price" type="number" class="input" style="width:100%;" value="0" min="0" step="1000" />
+								</div>
+								<div>
+									<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Năng lượng (Kcal)</label>
+									<input id="ai-new-kcal" type="number" class="input" style="width:100%;" value="0" min="0" step="0.1" />
+								</div>
+								<div>
+									<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Chất đạm (g)</label>
+									<input id="ai-new-pro" type="number" class="input" style="width:100%;" value="0" min="0" step="0.1" />
+								</div>
+								<div>
+									<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Chất béo (g)</label>
+									<input id="ai-new-fat" type="number" class="input" style="width:100%;" value="0" min="0" step="0.1" />
+								</div>
+								<div>
+									<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Tinh bột (g)</label>
+									<input id="ai-new-carb" type="number" class="input" style="width:100%;" value="0" min="0" step="0.1" />
+								</div>
+								<div>
+									<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Chất xơ (g)</label>
+									<input id="ai-new-fib" type="number" class="input" style="width:100%;" value="0" min="0" step="0.1" />
+								</div>
+								<div>
+									<label style="display:block;font-size:13.5px;font-weight:700;margin-bottom:4px;">Tỷ lệ ăn được (%)</label>
+									<input id="ai-new-edible" type="number" class="input" style="width:100%;" value="100" min="1" max="100" step="1" />
+								</div>
+							</div>
+						</details>
+					</form>
+					<div id="ai-custom-cls-list" class="ai-chip-row" style="margin-top:12px;"></div>
+				</div>
 				<div class="grid-2">
 					<div class="card">
 						<div class="card-head">
 							<h3 class="card-title">Thu Thập Dữ Liệu Mẫu</h3>
-							<span class="badge badge-info">64 lớp thực phẩm</span>
+							<span class="badge badge-info" id="ai-collect-badge">Từ 1 ảnh trở lên</span>
 						</div>
 						<div style="display:flex;flex-direction:column;gap:12px;">
 							<div>
 								<label for="ai-class-select" style="display:block;font-size:14.5px;font-weight:700;margin-bottom:4px;">Chọn loại thực phẩm cần gán nhãn</label>
-								<select id="ai-class-select" class="select" style="width:100%;">${clsOpts}</select>
+								<select id="ai-class-select" class="select" style="width:100%;"></select>
 							</div>
 							<div class="camera-box">
 								<img src="/video_feed" alt="Camera trạm cân trực tiếp" />
@@ -89,7 +140,7 @@ export class AITrainingPage{
 						</div>
 						<div style="display:flex;flex-direction:column;gap:14px;">
 							<p style="margin:0;font-size:15px;color:var(--text-secondary);">
-								Hệ thống dùng chính NCNN rút trích đặc trưng ảnh trên Raspberry Pi 4 và tinh chỉnh lớp phân loại cuối có giữ neo 64 lớp cũ.
+								Hệ thống dùng chính NCNN rút trích đặc trưng trên Raspberry Pi 4, tự mở rộng đầu ra cho class mới từ 1 ảnh trở lên và giữ ổn định 64 lớp cũ.
 							</p>
 							<details class="ai-adv-box">
 								<summary>Cài đặt nâng cao</summary>
@@ -145,10 +196,7 @@ export class AITrainingPage{
 							<button id="tab-sam-approved" class="btn btn-sm btn-outline" type="button">Đã duyệt</button>
 						</div>
 						<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-							<select id="ai-sam-filter" class="select" style="min-height:38px;">
-								<option value="">Tất cả 64 lớp</option>
-								${clsOpts}
-							</select>
+							<select id="ai-sam-filter" class="select" style="min-height:38px;"></select>
 							<button id="btn-ai-refresh-sam" class="btn btn-sm btn-outline" type="button">Làm mới</button>
 						</div>
 					</div>
@@ -165,8 +213,9 @@ export class AITrainingPage{
 								<tr>
 									<th>Phiên bản</th>
 									<th>Nền</th>
+									<th>Số lớp</th>
 									<th>Mẫu (Train / Val)</th>
-									<th>Val Acc (Trước - Sau)</th>
+									<th>Độ chính xác</th>
 									<th>Epochs</th>
 									<th>Thời gian</th>
 									<th>Trạng thái</th>
@@ -179,8 +228,6 @@ export class AITrainingPage{
 				</div>
 			</div>
 		`;
-		const sel=document.getElementById("ai-class-select");
-		if(sel)sel.value=this.selectedClass;
 		this._bindEvents();
 		await this.refreshAll();
 	}
@@ -190,12 +237,10 @@ export class AITrainingPage{
 			this._renderJob(msg.data);
 			if(msg.data.state==="completed"||msg.data.state==="failed"){
 				this.stopPolling();
-				this.refreshOverview();
-				this.refreshVersions();
+				this.refreshAll();
 			}
 		}else if(msg.event==="ai_version_changed"){
-			this.refreshOverview();
-			this.refreshVersions();
+			this.refreshAll();
 		}
 	}
 	startPolling(){
@@ -207,8 +252,7 @@ export class AITrainingPage{
 				this._renderJob(job);
 				if(job.state!=="running"){
 					this.stopPolling();
-					await this.refreshOverview();
-					await this.refreshVersions();
+					await this.refreshAll();
 				}
 			}catch{this.stopPolling();}
 		},1200);
@@ -220,7 +264,59 @@ export class AITrainingPage{
 		}
 	}
 	async refreshAll(){
+		await this.refreshClasses();
 		await Promise.all([this.refreshOverview(),this.refreshSamples(),this.refreshVersions()]);
+	}
+	async refreshClasses(){
+		try{
+			const res=await apiClient.getAiClasses();
+			this.foods=res.items||[];
+			if(!this.foods.some((f)=>f.class_name===this.selectedClass)&&this.foods.length){
+				this.selectedClass=this.foods[0].class_name;
+			}
+			const sel=document.getElementById("ai-class-select");
+			if(sel)sel.innerHTML=this._clsOptions(this.selectedClass);
+			const flt=document.getElementById("ai-sam-filter");
+			if(flt)flt.innerHTML=`<option value="">Tất cả ${this.foods.length} lớp</option>`+this._clsOptions(this.filterClass);
+			const badge=document.getElementById("ai-cls-total-badge");
+			if(badge)badge.textContent=`${this.foods.length} lớp`;
+			this._renderCustomClasses();
+		}catch(e){
+			this.toast(`Không tải được danh sách class: ${e.message}`,"error");
+		}
+	}
+	_renderCustomClasses(){
+		const el=document.getElementById("ai-custom-cls-list");
+		if(!el)return;
+		const custom=this.foods.filter((f)=>f.is_custom);
+		if(!custom.length){
+			el.innerHTML=`<span style="font-size:14px;color:var(--text-muted);">Chưa có class mới nào ngoài 64 lớp gốc.</span>`;
+			return;
+		}
+		el.innerHTML=custom.map((f)=>`
+			<div class="badge ${f.in_active_model?"badge-success":"badge-warning"}" style="gap:8px;padding:6px 10px;">
+				<span>${esc(f.vietnamese_name)} (${esc(f.class_name)}) - ${f.sample_count} ảnh${f.in_active_model?" | Đã kích hoạt":" | Chờ train"}</span>
+				<button type="button" class="btn btn-sm btn-outline cls-pick-btn" data-cls="${esc(f.class_name)}" style="min-height:28px;padding:2px 8px;font-size:12.5px;">Chọn</button>
+				<button type="button" class="btn btn-sm btn-danger cls-del-btn" data-id="${f.id}" data-cls="${esc(f.class_name)}" style="min-height:28px;padding:2px 8px;font-size:12.5px;">Xóa</button>
+			</div>
+		`).join("");
+		el.querySelectorAll(".cls-pick-btn").forEach((btn)=>{
+			btn.addEventListener("click",()=>{
+				this.selectedClass=btn.dataset.cls;
+				const sel=document.getElementById("ai-class-select");
+				if(sel)sel.value=this.selectedClass;
+				this.toast(`Đã chọn lớp ${this.selectedClass} để thu thập ảnh`,"info");
+			});
+		});
+		el.querySelectorAll(".cls-del-btn").forEach((btn)=>{
+			btn.addEventListener("click",async()=>{
+				try{
+					await apiClient.deleteAiClass(btn.dataset.id);
+					this.toast(`Đã xóa class ${btn.dataset.cls}`,"info");
+					await this.refreshAll();
+				}catch(e){this.toast(e.message,"error");}
+			});
+		});
 	}
 	async refreshOverview(){
 		try{
@@ -231,10 +327,10 @@ export class AITrainingPage{
 			const cnt=ov.counts||{};
 			const setT=(id,txt)=>{const e=document.getElementById(id);if(e)e.textContent=txt;};
 			setT("ai-kpi-active",act?act.name:"YOLO26n-cls v5");
-			setT("ai-kpi-backend",`Backend: ${String(det.backend||"mock").toUpperCase()} | Input: ${det.input_size||224}x${det.input_size||224}`);
+			setT("ai-kpi-backend",`Backend: ${String(det.backend||"mock").toUpperCase()} | ${det.classes_count||64} lớp | ${det.input_size||224}x${det.input_size||224}`);
 			setT("ai-kpi-pending",String(cnt.pending??0));
 			setT("ai-kpi-approved",String(cnt.approved??0));
-			setT("ai-kpi-classes",`${cnt.classes_with_data??0} / 64 lớp có mẫu`);
+			setT("ai-kpi-classes",`${cnt.classes_with_data??0} / ${ov.total_classes||64} lớp có mẫu`);
 			setT("ai-kpi-versions",String(ov.versions_count??1));
 			this._renderClassChips(cnt.per_class||{});
 			if(ov.job){
@@ -305,7 +401,7 @@ export class AITrainingPage{
 		const srcLabel=(s)=>s==="STATION_OVERRIDE"?"Thủ kho sửa nhãn":s==="STATION_AUTO"?"Trạm cân tự lưu":s==="ADMIN_CAMERA"?"Camera Admin":"Tải lên";
 		const srcBadge=(s)=>s==="STATION_OVERRIDE"?"badge-warning":s==="ADMIN_CAMERA"?"badge-info":"badge-neutral";
 		grid.innerHTML=this.samples.map((sam)=>{
-			const opts=this.foods.map((f)=>`<option value="${esc(f.class_name)}" ${f.class_name===sam.label_class?"selected":""}>${esc(f.vietnamese_name)} (${esc(f.class_name)})</option>`).join("");
+			const opts=this._clsOptions(sam.label_class);
 			const aiMeta=sam.ai_class?`AI gốc: ${esc(sam.ai_class)} ${Math.round(Number(sam.ai_conf||0)*100)}%`:"Mẫu gán nhãn trực tiếp";
 			return `
 				<div class="ai-sample-card" data-sam-id="${esc(sam.id)}">
@@ -332,21 +428,21 @@ export class AITrainingPage{
 				try{
 					await apiClient.reviewAiSample(id,{label_class:getLbl(),status:"APPROVED"});
 					this.toast("Đã duyệt ảnh vào tập huấn luyện","success");
-					await Promise.all([this.refreshOverview(),this.refreshSamples()]);
+					await this.refreshAll();
 				}catch(e){this.toast(e.message,"error");}
 			});
 			card.querySelector(".sam-save-btn")?.addEventListener("click",async()=>{
 				try{
 					await apiClient.reviewAiSample(id,{label_class:getLbl(),status:"APPROVED"});
 					this.toast("Đã cập nhật nhãn ảnh","success");
-					await Promise.all([this.refreshOverview(),this.refreshSamples()]);
+					await this.refreshAll();
 				}catch(e){this.toast(e.message,"error");}
 			});
 			card.querySelector(".sam-del-btn")?.addEventListener("click",async()=>{
 				try{
 					await apiClient.deleteAiSample(id);
 					this.toast("Đã xóa mẫu ảnh","info");
-					await Promise.all([this.refreshOverview(),this.refreshSamples()]);
+					await this.refreshAll();
 				}catch(e){this.toast(e.message,"error");}
 			});
 		});
@@ -365,7 +461,7 @@ export class AITrainingPage{
 		const baseSel=document.getElementById("ai-cfg-base");
 		if(baseSel){
 			const prev=baseSel.value;
-			baseSel.innerHTML=this.versions.map((v)=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join("");
+			baseSel.innerHTML=this.versions.map((v)=>`<option value="${esc(v.id)}">${esc(v.name)} (${v.num_classes||64} lớp)</option>`).join("");
 			if(prev&&this.versions.some((v)=>v.id===prev))baseSel.value=prev;
 			else{
 				const b=this.versions.find((v)=>v.is_base)||this.versions[0];
@@ -374,19 +470,22 @@ export class AITrainingPage{
 		}
 		if(!tbody)return;
 		if(!this.versions.length){
-			tbody.innerHTML=`<tr><td colspan="8">Chưa có phiên bản nào.</td></tr>`;
+			tbody.innerHTML=`<tr><td colspan="9">Chưa có phiên bản nào.</td></tr>`;
 			return;
 		}
 		tbody.innerHTML=this.versions.map((v)=>{
+			const splitLbl=v.metrics?.eval_split==="train"?"Train":"Val";
 			const accTxt=(v.val_acc_before!==null&&v.val_acc_after!==null)
-				?`${(Number(v.val_acc_before)*100).toFixed(1)}% -> ${(Number(v.val_acc_after)*100).toFixed(1)}%`
+				?`${splitLbl}: ${(Number(v.val_acc_before)*100).toFixed(1)}% -> ${(Number(v.val_acc_after)*100).toFixed(1)}%`
 				:"Bản gốc chuẩn";
-			const samTxt=v.is_base?"Gốc 64 lớp":`${v.train_count} / ${v.val_count}`;
+			const samTxt=v.is_base?"Gốc":`${v.train_count} / ${v.val_count}`;
+			const nCls=v.num_classes||64;
 			const stBadge=v.is_active?`<span class="badge badge-success">Đang dùng</span>`:`<span class="badge badge-neutral">Đã lưu</span>`;
 			return `
 				<tr>
 					<td><strong>${esc(v.name)}</strong><div style="font-size:12.5px;color:var(--text-muted);">${esc(v.id)}</div></td>
 					<td>${esc(v.base_version)}</td>
+					<td class="tabular-nums"><strong>${nCls}</strong></td>
 					<td class="tabular-nums">${samTxt}</td>
 					<td class="tabular-nums">${accTxt}</td>
 					<td class="tabular-nums">${v.epochs}</td>
@@ -419,12 +518,37 @@ export class AITrainingPage{
 				try{
 					await apiClient.deleteAiVersion(btn.dataset.id);
 					this.toast("Đã xóa phiên bản mô hình","info");
-					await Promise.all([this.refreshOverview(),this.refreshVersions()]);
+					await this.refreshAll();
 				}catch(e){this.toast(e.message,"error");}
 			});
 		});
 	}
 	_bindEvents(){
+		document.getElementById("ai-new-class-form")?.addEventListener("submit",async(e)=>{
+			e.preventDefault();
+			const enEl=document.getElementById("ai-new-en");
+			const viEl=document.getElementById("ai-new-vi");
+			const payload={
+				class_name:enEl?.value||"",
+				vietnamese_name:viEl?.value||"",
+				food_group:document.getElementById("ai-new-grp")?.value||"Thực phẩm mới",
+				unit_price_vnd_per_kg:Number(document.getElementById("ai-new-price")?.value||0),
+				energy_kcal:Number(document.getElementById("ai-new-kcal")?.value||0),
+				protein_g:Number(document.getElementById("ai-new-pro")?.value||0),
+				fat_g:Number(document.getElementById("ai-new-fat")?.value||0),
+				carbohydrate_g:Number(document.getElementById("ai-new-carb")?.value||0),
+				fiber_g:Number(document.getElementById("ai-new-fib")?.value||0),
+				edible_portion_percent:Number(document.getElementById("ai-new-edible")?.value||100),
+			};
+			try{
+				const res=await apiClient.createAiClass(payload);
+				this.selectedClass=res.food.class_name;
+				if(enEl)enEl.value="";
+				if(viEl)viEl.value="";
+				this.toast(`Đã thêm class mới: ${res.food.vietnamese_name} (${res.food.class_name})`,"success");
+				await this.refreshAll();
+			}catch(err){this.toast(err.message,"error");}
+		});
 		document.getElementById("ai-class-select")?.addEventListener("change",(e)=>{
 			this.selectedClass=e.target.value;
 			this._renderClassChips(this.overview?.counts?.per_class||{});
@@ -435,7 +559,7 @@ export class AITrainingPage{
 			try{
 				await apiClient.captureAiSample(this.selectedClass);
 				this.toast(`Đã chụp mẫu cho lớp ${this.selectedClass}`,"success");
-				await Promise.all([this.refreshOverview(),this.refreshSamples()]);
+				await this.refreshAll();
 			}catch(e){this.toast(e.message,"error");}
 			finally{if(btn)btn.disabled=false;}
 		});
@@ -456,7 +580,7 @@ export class AITrainingPage{
 				this.toast(`Đã tải lên ${res.uploaded} ảnh cho lớp ${this.selectedClass}`,"success");
 				if(fileIn)fileIn.value="";
 				if(noteEl)noteEl.textContent="Chưa chọn tệp ảnh nào.";
-				await Promise.all([this.refreshOverview(),this.refreshSamples()]);
+				await this.refreshAll();
 			}catch(e){
 				this.toast(e.message,"error");
 				upBtn.disabled=false;

@@ -308,6 +308,10 @@ def _ensure_migrations(conn: Any) -> None:
             ("unit_price_per_kg", "INTEGER NOT NULL DEFAULT 0"),
             ("total_price_vnd", "INTEGER NOT NULL DEFAULT 0"),
         ],
+        "ai_versions":[
+            ("num_classes","INTEGER NOT NULL DEFAULT 64"),
+            ("classes_json","TEXT NOT NULL DEFAULT '[]'"),
+        ],
     }
     for tbl, col_defs in migrations.items():
         existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -496,6 +500,7 @@ def _row_to_food(row: Any) -> dict[str, Any]:
         "unit_price_vnd_per_kg": row["unit_price_vnd_per_kg"],
         "source": row["source"],
         "is_active": bool(row["is_active"]),
+        "is_custom":row["class_name"] not in NUTRITION_TABLE_64,
         "updated_at": row["updated_at"],
     }
 
@@ -551,6 +556,52 @@ def update_food_nutrition(food_id: int, fields: dict[str, Any]) -> dict[str, Any
             conn.execute(f"UPDATE foods_nutrition SET {assignments} WHERE id = ?", list(updates.values()) + [food_id])
         row = conn.execute("SELECT * FROM foods_nutrition WHERE id = ?", (food_id,)).fetchone()
     return _row_to_food(row) if row else None
+def add_food_cls(cls_nm:str,vi_nm:str="",grp:str="Thực phẩm mới",ed_pct:float=100.0,kcal:float=0.0,pro:float=0.0,fat:float=0.0,carb:float=0.0,fib:float=0.0,prc:int=0)->dict[str,Any]:
+    import re
+    clean_en=" ".join(cls_nm.strip().split())
+    if not clean_en or clean_en.lower()=="unknown":raise ValueError("Tên nhãn class mới không hợp lệ.")
+    clean_vi=" ".join((vi_nm or "").strip().split()) or clean_en
+    clean_grp=(grp or "").strip() or "Thực phẩm mới"
+    base_cd=re.sub(r"[^A-Z0-9]+","_",clean_en.upper()).strip("_") or f"CLS_{uuid.uuid4().hex[:6].upper()}"
+    now=utc_now_iso()
+    with get_db_conn() as conn:
+        Dup=conn.execute("SELECT id FROM foods_nutrition WHERE LOWER(class_name)=LOWER(?)",(clean_en,)).fetchone()
+        if Dup:raise ValueError(f"Class '{clean_en}' đã tồn tại trong danh mục.")
+        code=base_cd
+        seq=2
+        while conn.execute("SELECT 1 FROM foods_nutrition WHERE LOWER(code)=LOWER(?)",(code,)).fetchone():
+            code=f"{base_cd}_{seq}"
+            seq+=1
+        cur=conn.execute(
+            "INSERT INTO foods_nutrition(code,class_name,vietnamese_name,food_group,edible_portion_percent,energy_kcal,protein_g,fat_g,carbohydrate_g,fiber_g,calcium_mg,iron_mg,vitamin_c_mg,unit_price_vnd_per_kg,source,is_active,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,0.0,0.0,0.0,?,'CUSTOM_CLASS',1,?)",
+            (code,clean_en,clean_vi,clean_grp,float(ed_pct),float(kcal),float(pro),float(fat),float(carb),float(fib),max(0,int(prc)),now),
+        )
+        Row=conn.execute("SELECT * FROM foods_nutrition WHERE id=?",(cur.lastrowid,)).fetchone()
+    return _row_to_food(Row)
+def del_food_cls(food_id:int)->dict[str,Any]|None:
+    with get_db_conn() as conn:
+        Row=conn.execute("SELECT * FROM foods_nutrition WHERE id=?",(food_id,)).fetchone()
+        if not Row:return None
+        cls_nm=Row["class_name"]
+        if cls_nm in NUTRITION_TABLE_64:raise ValueError("Không thể xóa 64 lớp thực phẩm gốc.")
+        for tbl in ("dish_ingredients","procurement_items","intake_logs"):
+            Hit=conn.execute(f"SELECT 1 FROM {tbl} WHERE LOWER(class_name)=LOWER(?) LIMIT 1",(cls_nm,)).fetchone()
+            if Hit:raise ValueError(f"Class '{cls_nm}' đang được sử dụng trong dữ liệu thực đơn hoặc nhật ký cân.")
+        Vers=conn.execute("SELECT id,name,classes_json FROM ai_versions").fetchall()
+        for v in Vers:
+            try:Cls_l=json.loads(v["classes_json"] or "[]")
+            except Exception:Cls_l=[]
+            if any(str(c).lower()==cls_nm.lower() for c in Cls_l):
+                raise ValueError(f"Class '{cls_nm}' đang nằm trong phiên bản mô hình '{v['name']}'. Hãy xóa phiên bản đó trước.")
+        Sam_rows=conn.execute("SELECT id,image_path FROM ai_samples WHERE LOWER(label_class)=LOWER(?)",(cls_nm,)).fetchall()
+        for s in Sam_rows:
+            conn.execute("DELETE FROM ai_samples WHERE id=?",(s["id"],))
+            try:
+                from pathlib import Path
+                Path(s["image_path"]).unlink(missing_ok=True)
+            except Exception:pass
+        conn.execute("DELETE FROM foods_nutrition WHERE id=?",(food_id,))
+    return _row_to_food(Row)
 
 
 # ==============================================================================
@@ -1825,13 +1876,15 @@ def add_ai_ver(ver:dict[str,Any])->dict[str,Any]:
     with get_db_conn() as conn:
         if int(ver.get("is_active",0))==1:conn.execute("UPDATE ai_versions SET is_active=0")
         conn.execute(
-            "INSERT INTO ai_versions(id,name,base_version,weights_path,sample_count,train_count,val_count,epochs,learning_rate,anchor_lambda,val_acc_before,val_acc_after,val_loss_before,val_loss_after,probe_top1_class,probe_top1_conf,metrics_json,is_active,is_base,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO ai_versions(id,name,base_version,weights_path,sample_count,train_count,val_count,epochs,learning_rate,anchor_lambda,val_acc_before,val_acc_after,val_loss_before,val_loss_after,probe_top1_class,probe_top1_conf,num_classes,classes_json,metrics_json,is_active,is_base,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 ver["id"],ver["name"],ver.get("base_version","v5_base"),ver["weights_path"],
                 int(ver.get("sample_count",0)),int(ver.get("train_count",0)),int(ver.get("val_count",0)),
                 int(ver.get("epochs",0)),float(ver.get("learning_rate",0.0)),float(ver.get("anchor_lambda",0.0)),
                 ver.get("val_acc_before"),ver.get("val_acc_after"),ver.get("val_loss_before"),ver.get("val_loss_after"),
                 ver.get("probe_top1_class",""),float(ver.get("probe_top1_conf",0.0)),
+                int(ver.get("num_classes",len(ver.get("classes",[])) or 64)),
+                json.dumps(ver.get("classes",[]),ensure_ascii=False),
                 json.dumps(ver.get("metrics",{}),ensure_ascii=False),
                 int(ver.get("is_active",0)),int(ver.get("is_base",0)),ver.get("created_by","admin"),now,
             ),
@@ -1844,6 +1897,8 @@ def list_ai_ver()->list[dict[str,Any]]:
     Out:list[dict[str,Any]]=[]
     for r in Rows:
         D=dict(r)
+        try:D["classes"]=json.loads(D.pop("classes_json") or "[]")
+        except Exception:D["classes"]=[]
         try:D["metrics"]=json.loads(D.pop("metrics_json") or "{}")
         except Exception:D["metrics"]={}
         D["is_active"]=bool(D["is_active"])
@@ -1855,6 +1910,8 @@ def get_ai_ver(ver_id:str)->dict[str,Any]|None:
         Row=conn.execute("SELECT * FROM ai_versions WHERE id=?",(ver_id,)).fetchone()
     if not Row:return None
     D=dict(Row)
+    try:D["classes"]=json.loads(D.pop("classes_json") or "[]")
+    except Exception:D["classes"]=[]
     try:D["metrics"]=json.loads(D.pop("metrics_json") or "{}")
     except Exception:D["metrics"]={}
     D["is_active"]=bool(D["is_active"])

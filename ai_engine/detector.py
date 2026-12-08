@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -1042,10 +1043,21 @@ def _pack_prediction(
     }
 
 
-def read_head(bin_pth:Path|None=None,pt_pth:Path|None=None,num_cls:int=64,dim:int=1280)->tuple[np.ndarray,np.ndarray]:
+def get_cls_cnt(prm_pth:Path|None=None)->int:
+    p_prm=prm_pth or settings.ncnn_param_path
+    if not p_prm.exists():return 64
+    try:
+        txt=p_prm.read_text(encoding="utf-8")
+        m=re.search(r"InnerProduct\s+linear_41\s+\d+\s+\d+\s+\S+\s+\S+\s+0=(\d+)\s+1=1\s+2=(\d+)",txt)
+        if m:return max(1,int(m.group(1)))
+    except Exception:pass
+    return 64
+def read_head(bin_pth:Path|None=None,prm_pth:Path|None=None,pt_pth:Path|None=None,num_cls:int|None=None,dim:int=1280)->tuple[np.ndarray,np.ndarray]:
     b_pth=bin_pth or settings.ncnn_bin_path
+    p_prm=prm_pth or settings.ncnn_param_path
     p_pth=pt_pth or (settings.model_dir/"model.pt")
-    cnt=num_cls*dim+num_cls
+    n_cls=int(num_cls) if num_cls is not None else get_cls_cnt(p_prm)
+    cnt=n_cls*dim+n_cls
     tail=cnt*4
     if b_pth.exists():
         Raw=b_pth.read_bytes()
@@ -1053,8 +1065,8 @@ def read_head(bin_pth:Path|None=None,pt_pth:Path|None=None,num_cls:int=64,dim:in
             off=len(Raw)-tail
             if Raw[off-4:off]==b"\x00\x00\x00\x00":
                 Arr=np.frombuffer(Raw[off:],dtype=np.float32).copy()
-                return Arr[:num_cls*dim].reshape(num_cls,dim),Arr[num_cls*dim:]
-    if p_pth.exists():
+                return Arr[:n_cls*dim].reshape(n_cls,dim),Arr[n_cls*dim:]
+    if p_pth.exists() and n_cls==64:
         try:
             import torch
             with open(p_pth,"rb") as f:
@@ -1062,27 +1074,46 @@ def read_head(bin_pth:Path|None=None,pt_pth:Path|None=None,num_cls:int=64,dim:in
             Sd=dict(m.named_parameters())
             W=Sd["model.model.10.linear.weight"].detach().cpu().numpy().astype(np.float32)
             b=Sd["model.model.10.linear.bias"].detach().cpu().numpy().astype(np.float32)
-            if W.shape==(num_cls,dim) and b.shape==(num_cls,):return W,b
+            if W.shape==(n_cls,dim) and b.shape==(n_cls,):return W,b
         except Exception:pass
     raise FileNotFoundError(f"Không đọc được trọng số head từ {b_pth}")
-def write_head(W:np.ndarray,b:np.ndarray,bin_pth:Path|None=None,pt_pth:Path|None=None)->None:
-    num_cls,dim=W.shape
-    if b.shape!=(num_cls,) or not (np.isfinite(W).all() and np.isfinite(b).all()):
+def write_head(W:np.ndarray,b:np.ndarray,cls_list:list[str]|None=None,bin_pth:Path|None=None,prm_pth:Path|None=None,met_pth:Path|None=None,pt_pth:Path|None=None)->None:
+    new_cls,dim=W.shape
+    if b.shape!=(new_cls,) or not (np.isfinite(W).all() and np.isfinite(b).all()):
         raise ValueError("Kích thước hoặc giá trị trọng số head không hợp lệ")
     b_pth=bin_pth or settings.ncnn_bin_path
+    p_prm=prm_pth or settings.ncnn_param_path
+    m_pth=met_pth or settings.ncnn_metadata_path
     p_pth=pt_pth or (settings.model_dir/"model.pt")
+    old_cls=get_cls_cnt(p_prm)
+    old_tail=(old_cls*dim+old_cls)*4
     W32=np.ascontiguousarray(W,dtype=np.float32)
     b32=np.ascontiguousarray(b,dtype=np.float32)
-    tail=(num_cls*dim+num_cls)*4
     if b_pth.exists():
         Raw=b_pth.read_bytes()
-        if len(Raw)<tail+4 or Raw[len(Raw)-tail-4:len(Raw)-tail]!=b"\x00\x00\x00\x00":
+        if len(Raw)<old_tail+4 or Raw[len(Raw)-old_tail-4:len(Raw)-old_tail]!=b"\x00\x00\x00\x00":
             raise ValueError("Cấu trúc file model.ncnn.bin không khớp lớp linear_41")
-        New_bin=Raw[:len(Raw)-tail]+W32.tobytes()+b32.tobytes()
+        New_bin=Raw[:len(Raw)-old_tail]+W32.tobytes()+b32.tobytes()
         tmp_b=b_pth.with_suffix(".bin.tmp")
         tmp_b.write_bytes(New_bin)
         os.replace(tmp_b,b_pth)
-    if p_pth.exists():
+    if p_prm.exists():
+        txt=p_prm.read_bytes().decode("utf-8")
+        pat=r"(InnerProduct\s+linear_41\s+\d+\s+\d+\s+\S+\s+\S+\s+0=)\d+(\s+1=1\s+2=)\d+"
+        new_txt,n_sub=re.subn(pat,rf"\g<1>{new_cls}\g<2>{new_cls*dim}",txt,count=1)
+        if n_sub!=1:raise ValueError("Không cập nhật được lớp linear_41 trong model.ncnn.param")
+        tmp_r=p_prm.with_suffix(".param.tmp")
+        tmp_r.write_bytes(new_txt.encode("utf-8"))
+        os.replace(tmp_r,p_prm)
+    if cls_list is not None and m_pth.exists() and m_pth.suffix.lower()==".json":
+        if len(cls_list)!=new_cls:raise ValueError("Số nhãn metadata không khớp số chiều đầu ra")
+        Meta=json.loads(m_pth.read_text(encoding="utf-8"))
+        Meta["classes"]=list(cls_list)
+        Meta["output"]=f"{new_cls} softmax probabilities"
+        tmp_m=m_pth.with_suffix(".json.tmp")
+        tmp_m.write_bytes(json.dumps(Meta,indent=2,ensure_ascii=False).encode("utf-8"))
+        os.replace(tmp_m,m_pth)
+    if p_pth.exists() and new_cls==64:
         try:
             import torch
             with open(p_pth,"rb") as f:
