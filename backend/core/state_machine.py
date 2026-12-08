@@ -458,9 +458,9 @@ class NutritionStationStateMachine:
         if self.camera:
             self.camera.set_overlay_detections([])
 
-    def _run_auto_inspect(self, w: float) -> None:
+    def _run_auto_inspect(self, w: float, from_async: bool = False) -> None:
         try:
-            self._execute_inspection_unlocked(weight_gram=w, workflow_mode="AUTO")
+            self._execute_inspection_unlocked(weight_gram=w, workflow_mode="AUTO", from_async=from_async)
         except Exception as exc:
             logger.exception(f"[STATE] Lỗi run_inspection tự động: {exc}")
             with self._lock:
@@ -583,12 +583,12 @@ class NutritionStationStateMachine:
                     if async_inspect:
                         threading.Thread(
                             target=self._run_auto_inspect,
-                            args=(w,),
+                            args=(w, True),
                             name="auto-ai-inspect",
                             daemon=True,
                         ).start()
                     else:
-                        self._run_auto_inspect(w)
+                        self._run_auto_inspect(w, False)
 
         # Cập nhật LCD 16x2 real-time (ưu tiên chu trình xoay trang tổng kết phiên 10s)
         if self.lcd:
@@ -676,6 +676,7 @@ class NutritionStationStateMachine:
         override_label: str | None = None,
         override_quality: str | None = None,
         workflow_mode: str = "AUTO",
+        from_async: bool = False,
     ) -> dict[str, Any]:
         """Thực thi nhận diện AI và ghi nhận phiếu bên trong _inspection_lock."""
         if self.lcd and hasattr(self.lcd, "clear_summary"):
@@ -915,7 +916,7 @@ class NutritionStationStateMachine:
         }
 
         with self._lock:
-            if wf_mode == "AUTO" and self.state != StationState.INSPECTING:
+            if from_async and self.state != StationState.INSPECTING:
                 if self.camera:
                     self.camera.set_overlay_detections([])
                 return inspection_result

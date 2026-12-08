@@ -335,7 +335,7 @@ export class LiveStationPage {
       Boolean(insp) &&
       !insp.committed &&
       !insp.warning &&
-      confPct >= 35.0 &&
+      confPct >= 50.0 &&
       Boolean(detectedClass) &&
       detectedClass.toLowerCase() !== "unknown" &&
       !isInOrder;

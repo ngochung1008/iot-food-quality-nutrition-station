@@ -22,8 +22,8 @@ class QualityStatus(str, Enum):
     REJECTED = "REJECTED"  # Phát hiện hư hỏng / ôi thiu -> Từ chối nhập kho
 
 
-# Ngưỡng cảnh báo chất lượng AI
-CONFIDENCE_HIGH_THRESHOLD = 0.70
+# Ngưỡng cảnh báo chất lượng AI (< 50% -> WARNING, >= 50% -> FRESH)
+CONFIDENCE_HIGH_THRESHOLD = 0.50
 CONFIDENCE_LOW_WARNING = 0.50
 
 # Từ khóa nhận diện nhãn hư hỏng nếu có từ model mở rộng

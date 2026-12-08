@@ -43,8 +43,8 @@ def assess_food_quality(
         return {
             "status": QualityStatus.WARNING.value,
             "is_acceptable": True,
-            "badge_text": "Cần kiểm tra cảm quan (Độ tự tin AI trung bình)",
-            "recommendation": f"Độ tin cậy AI {confidence * 100:.0f}%. Cần kiểm tra cảm quan (màu sắc, mùi, độ tươi) và xác nhận thủ công trước khi nhập kho.",
+            "badge_text": "Cần kiểm tra cảm quan (Độ tự tin AI dưới 50%)",
+            "recommendation": f"Độ tin cậy AI {confidence * 100:.0f}% (< 50%). Cần kiểm tra cảm quan và xác nhận thủ công trước khi cộng vào phiếu.",
             "alert_level": "warning",
         }
 

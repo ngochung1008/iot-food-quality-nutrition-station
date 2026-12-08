@@ -996,7 +996,7 @@ def _pack_prediction(
             label = str(selected["label"])
             confidence = round(raw_conf, 3)
             quality_status = QualityStatus.WARNING.value
-            quality_note = "Cần kiểm tra cảm quan (Độ tự tin AI trung bình)"
+            quality_note = "Cần kiểm tra cảm quan (Độ tự tin AI dưới 50%)"
             primary["label"] = label
             primary["confidence"] = confidence
             primary["raw_confidence"] = raw_conf
