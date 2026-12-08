@@ -46,7 +46,7 @@ def strip_vietnamese_diacritics(text: str) -> str:
     )
     normalized = unicodedata.normalize("NFKD", text.translate(replacements))
     ascii_only = "".join(ch for ch in normalized if not unicodedata.combining(ch))
-    return "".join(ch if 32 <= ord(ch) <= 126 else " " for ch in ascii_only)
+    return "".join(ch if (32 <= ord(ch) <= 126 and ch not in ("\\", "~")) else " " for ch in ascii_only)
 
 
 def format_lcd_line(text: str, cols: int = 16) -> str:
@@ -79,11 +79,16 @@ class LCDDisplayManager:
         self.rows: int = settings.lcd_rows
 
         self._lock = threading.Lock()
+        self._io_lock = threading.RLock()
         self._lcd = None
         self.hardware_available: bool = False
         self.last_error: str | None = None
         self._last_line1: str = ""
         self._last_line2: str = ""
+        self._hw_l1: str = ""
+        self._hw_l2: str = ""
+        self._wr_cnt: int = 0
+        self._last_reconn: float = 0.0
         self._backlight_enabled: bool = True
         self._mock_lcd = MockLCDDriver(cols=self.cols, rows=self.rows)
         self._summary_payload: dict[str, Any] | None = None
@@ -102,6 +107,29 @@ class LCDDisplayManager:
 
         self._initialized = True
 
+    def _get_io_lock(self) -> threading.RLock:
+        io_lk = getattr(self, "_io_lock", None)
+        if io_lk is None:
+            io_lk = threading.RLock()
+            self._io_lock = io_lk
+        return io_lk
+
+    def _resync_4bit(self, lcd: Any) -> None:
+        cmd_fn = getattr(lcd, "command", None)
+        if not callable(cmd_fn):
+            return
+        try:
+            cmd_fn(0x33)
+            time.sleep(0.004)
+            cmd_fn(0x33)
+            time.sleep(0.001)
+            cmd_fn(0x32)
+            time.sleep(0.001)
+            cmd_fn(0x28)
+            cmd_fn(0x0C)
+        except Exception:
+            pass
+
     def _connect_hardware(self) -> bool:
         """Kết nối I2C tới PCF8574 trên Raspberry Pi 4."""
         if not HAS_RPLCD:
@@ -111,22 +139,27 @@ class LCDDisplayManager:
             return False
 
         try:
-            lcd = CharLCD(
-                i2c_expander="PCF8574",
-                address=self.address,
-                port=self.port,
-                cols=self.cols,
-                rows=self.rows,
-                dotsize=8,
-                charmap="A00",
-                auto_linebreaks=False,
-            )
-            lcd.clear()
-            self._lcd = lcd
-            self.hardware_available = True
-            self.last_error = None
+            with self._get_io_lock():
+                lcd = CharLCD(
+                    i2c_expander="PCF8574",
+                    address=self.address,
+                    port=self.port,
+                    cols=self.cols,
+                    rows=self.rows,
+                    dotsize=8,
+                    charmap="A00",
+                    auto_linebreaks=False,
+                )
+                self._resync_4bit(lcd)
+                lcd.clear()
+                self._lcd = lcd
+                self._hw_l1 = ""
+                self._hw_l2 = ""
+                self._wr_cnt = 0
+                self.hardware_available = True
+                self.last_error = None
             logger.info(f"[LCD] Kết nối thành công LCD I2C 0x{self.address:02X}")
-            self.write_lines("TRAM DINH DUONG", "KHOI DONG OK")
+            self.write_lines("TRAM DINH DUONG", "KHOI DONG OK", force=True)
             return True
         except Exception as exc:
             self.last_error = f"Không tìm thấy LCD I2C 0x{self.address:02X}: {exc}"
@@ -135,33 +168,61 @@ class LCDDisplayManager:
             logger.warning(f"[LCD] {self.last_error} (Hệ thống vẫn tiếp tục chạy)")
             return False
 
-    def write_lines(self, line1: str, line2: str) -> None:
-        """Ghi 2 dòng nội dung lên LCD (có dirty-check chống nháy)."""
+    def write_lines(self, line1: str, line2: str, force: bool = False) -> None:
+        """Ghi 2 dòng nội dung lên LCD (độc quyền I2C lock + tự phục hồi 4-bit chống lỗi ký tự)."""
         l1 = format_lcd_line(line1, self.cols)
         l2 = format_lcd_line(line2, self.cols)
 
-        with self._lock:
-            self._backlight_enabled = True
-            if l1 == self._last_line1 and l2 == self._last_line2:
+        with self._get_io_lock():
+            with self._lock:
+                self._backlight_enabled = True
+                if not force and l1 == self._last_line1 and l2 == self._last_line2:
+                    return
+
+            if self.mock_mode:
+                with self._lock:
+                    self._last_line1 = l1
+                    self._last_line2 = l2
+                self._mock_lcd.write(l1, l2)
                 return
-            self._last_line1 = l1
-            self._last_line2 = l2
 
-        if self.mock_mode:
-            self._mock_lcd.write(l1, l2)
-            return
+            lcd = self._lcd
+            if (lcd is None or not self.hardware_available) and (time.monotonic() - getattr(self, "_last_reconn", 0.0)) > 2.0:
+                self._last_reconn = time.monotonic()
+                self._connect_hardware()
+                lcd = self._lcd
 
-        if self._lcd is not None and self.hardware_available:
-            try:
-                self._lcd.cursor_pos = (0, 0)
-                self._lcd.write_string(l1)
-                self._lcd.cursor_pos = (1, 0)
-                self._lcd.write_string(l2)
-            except Exception as exc:
-                self.last_error = f"Lỗi ghi I2C LCD: {exc}"
-                logger.warning(f"[LCD] {self.last_error}")
-                self.hardware_available = False
-                self._lcd = None
+            if lcd is not None and self.hardware_available:
+                try:
+                    wr_cnt = getattr(self, "_wr_cnt", 0)
+                    need_sync = force or (wr_cnt > 0 and wr_cnt % 25 == 0)
+                    if need_sync:
+                        self._resync_4bit(lcd)
+                    chg1 = need_sync or (l1 != getattr(self, "_hw_l1", ""))
+                    chg2 = need_sync or (l2 != getattr(self, "_hw_l2", ""))
+                    if chg1:
+                        lcd.cursor_pos = (0, 0)
+                        lcd.write_string(l1)
+                        self._hw_l1 = l1
+                    if chg2:
+                        lcd.cursor_pos = (1, 0)
+                        lcd.write_string(l2)
+                        self._hw_l2 = l2
+                    self._wr_cnt = wr_cnt + 1
+                    with self._lock:
+                        self._last_line1 = l1
+                        self._last_line2 = l2
+                except Exception as exc:
+                    self.last_error = f"Lỗi ghi I2C LCD: {exc}"
+                    logger.warning(f"[LCD] {self.last_error}")
+                    self.hardware_available = False
+                    self._lcd = None
+                    self._hw_l1 = ""
+                    self._hw_l2 = ""
+            else:
+                with self._lock:
+                    self._last_line1 = l1
+                    self._last_line2 = l2
 
     def trigger_checked_flash(self, duration_s: float = 1.5, delay_s: float = 0.6) -> None:
         """Kích hoạt hiển thị Bước 4 'DA TICH XANH! / NHAC HANG RA: 0g' trong 1.5s ngay sau Bước 3."""
@@ -194,16 +255,17 @@ class LCDDisplayManager:
 
         if lcd_dev is not None:
             try:
-                lcd_dev.clear()
-                try:
-                    lcd_dev.cursor_mode = "hide"
-                except Exception:
-                    pass
-                lcd_dev.backlight_enabled = False
-                try:
-                    lcd_dev.close(clear=True)
-                except Exception:
-                    pass
+                with self._get_io_lock():
+                    lcd_dev.clear()
+                    try:
+                        lcd_dev.cursor_mode = "hide"
+                    except Exception:
+                        pass
+                    lcd_dev.backlight_enabled = False
+                    try:
+                        lcd_dev.close(clear=True)
+                    except Exception:
+                        pass
                 logger.info("[LCD] Đã xóa trắng và tắt đèn nền LCD 16x2 I2C.")
             except Exception as exc:
                 logger.debug(f"[LCD] Lỗi khi tắt màn hình LCD: {exc}")
