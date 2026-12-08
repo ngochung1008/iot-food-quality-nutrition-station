@@ -31,6 +31,14 @@ except ImportError:
     GPIO = None  # type: ignore
     HAS_RPI_GPIO = False
 
+try:
+    import pigpio  # type: ignore
+
+    HAS_PIGPIO = True
+except ImportError:
+    pigpio = None  # type: ignore
+    HAS_PIGPIO = False
+
 
 class LoadcellManager:
     """Singleton quản lý cảm biến cân HX711 chạy luồng nền phi chặn."""
@@ -89,6 +97,11 @@ class LoadcellManager:
         self.auto_zero_max_g: float = 0.8
         self.auto_zero_hold_s: float = 4.0
         self._mock_driver = MockScaleDriver()
+        self._pi: Any = None
+        self._dt_cb: Any = None
+        self._dt_ev = threading.Event()
+        self._driver_nm: str = "mock" if self.mock_mode else "none"
+        self._on_sample: Any = None
 
         # 1. Nạp hệ số hiệu chuẩn từ hardware/calibration.json
         self.load_calibration()
@@ -114,10 +127,65 @@ class LoadcellManager:
         self._reader_thread.start()
         self._initialized = True
 
+    def set_on_sample(self, cb: Any) -> None:
+        self._on_sample = cb
+
+    def _on_dt_edge(self, _gpio: int, _level: int, _tick: int) -> None:
+        ev = getattr(self, "_dt_ev", None)
+        if ev is not None:
+            ev.set()
+
+    def _init_pigpio(self) -> bool:
+        if not HAS_PIGPIO or pigpio is None:
+            return False
+        pi = None
+        try:
+            try:
+                pi = pigpio.pi(show_errors=False)
+            except TypeError:
+                pi = pigpio.pi()
+            if pi is None or not getattr(pi, "connected", False):
+                if pi is not None:
+                    try:
+                        pi.stop()
+                    except Exception:
+                        pass
+                return False
+            pi.set_mode(self.sck_pin, pigpio.OUTPUT)
+            pi.set_mode(self.dt_pin, pigpio.INPUT)
+            pi.write(self.sck_pin, 0)
+            cb = getattr(self, "_dt_cb", None)
+            if cb is not None:
+                try:
+                    cb.cancel()
+                except Exception:
+                    pass
+            self._dt_ev = getattr(self, "_dt_ev", None) or threading.Event()
+            self._dt_cb = pi.callback(self.dt_pin, pigpio.FALLING_EDGE, self._on_dt_edge)
+            self._pi = pi
+            self._driver_nm = "pigpio"
+            self.hardware_available = True
+            logger.info(
+                f"[LOADCELL] Đã thiết lập pigpio DMA HX711 (DT=GPIO{self.dt_pin}, SCK=GPIO{self.sck_pin}, Invert={self.invert_signal})"
+            )
+            return True
+        except Exception as exc:
+            logger.debug(f"[LOADCELL] Không khởi tạo được pigpio, lùi về RPi.GPIO: {exc}")
+            if pi is not None:
+                try:
+                    pi.stop()
+                except Exception:
+                    pass
+            return False
+
     def _init_gpio(self) -> None:
-        """Thiết lập chân GPIO BCM cho HX711 trên Raspberry Pi 4."""
-        if not HAS_RPI_GPIO:
-            self.last_error = "MOCK_HARDWARE=False nhưng thiếu thư viện RPi.GPIO trên hệ thống."
+        """Thiết lập chân GPIO BCM cho HX711 trên Raspberry Pi 4 (ưu tiên pigpio DMA, fallback RPi.GPIO)."""
+        if self._init_pigpio():
+            time.sleep(0.5)
+            self.tare(samples=21)
+            return
+        if not HAS_RPI_GPIO or GPIO is None:
+            self.last_error = "MOCK_HARDWARE=False nhưng thiếu cả pigpio lẫn RPi.GPIO trên hệ thống."
             self.hardware_available = False
             logger.error(f"[LOADCELL] {self.last_error}")
             return
@@ -128,6 +196,7 @@ class LoadcellManager:
             GPIO.setup(self.sck_pin, GPIO.OUT)
             GPIO.setup(self.dt_pin, GPIO.IN)
             GPIO.output(self.sck_pin, False)
+            self._driver_nm = "rpi_gpio"
             self.hardware_available = True
             logger.info(
                 f"[LOADCELL] Đã thiết lập GPIO HX711 (DT=GPIO{self.dt_pin}, SCK=GPIO{self.sck_pin}, Invert={self.invert_signal})"
@@ -239,12 +308,30 @@ class LoadcellManager:
 
     def is_ready(self) -> bool:
         """HX711 kéo chân DT xuống LOW khi có mẫu mới sẵn sàng."""
-        if not HAS_RPI_GPIO:
+        pi = getattr(self, "_pi", None)
+        if pi is not None:
+            return pi.read(self.dt_pin) == 0
+        if not HAS_RPI_GPIO or GPIO is None:
             return False
         return GPIO.input(self.dt_pin) == 0
 
     def _reset_hx711(self) -> None:
         """Reset phần cứng chip HX711 bằng xung SCK HIGH 100µs rồi hạ LOW để tự phục hồi."""
+        pi = getattr(self, "_pi", None)
+        if pi is not None:
+            try:
+                if not getattr(pi, "connected", True):
+                    self._init_pigpio()
+                    pi = getattr(self, "_pi", None)
+                if pi is not None:
+                    pi.write(self.sck_pin, 1)
+                    time.sleep(0.0001)
+                    pi.write(self.sck_pin, 0)
+                    time.sleep(0.005)
+                    logger.warning("[LOADCELL] Đã reset HX711 qua pigpio (SCK HIGH 100µs -> LOW) sau 5 lần Timeout DOUT.")
+            except Exception as exc:
+                logger.debug(f"[LOADCELL] Lỗi _reset_hx711() pigpio: {exc}")
+            return
         if not HAS_RPI_GPIO or GPIO is None or not self.hardware_available:
             return
         try:
@@ -261,22 +348,33 @@ class LoadcellManager:
         if self.mock_mode:
             return int(round(self._mock_driver.read_raw_simulated()))
 
-        if not HAS_RPI_GPIO or not self.hardware_available:
+        pi = getattr(self, "_pi", None)
+        if pi is None and (not HAS_RPI_GPIO or not self.hardware_available):
             raise RuntimeError("GPIO HX711 không khả dụng.")
 
+        step_s = 0.0004
+        dt_ev = getattr(self, "_dt_ev", None)
+        if dt_ev is not None:
+            dt_ev.clear()
         timeout = 0.0
+        t_w0 = time.monotonic()
         while not self.is_ready():
-            time.sleep(0.001)
-            timeout += 0.001
-            if timeout > 0.3:
+            if pi is not None and dt_ev is not None:
+                dt_ev.wait(timeout=0.02)
+                dt_ev.clear()
+                timeout = time.monotonic() - t_w0
+            else:
+                time.sleep(step_s)
+                timeout = max(timeout + step_s, time.monotonic() - t_w0)
+            if timeout > 0.45:
                 self._consecutive_timeouts = getattr(self, "_consecutive_timeouts", 0) + 1
                 if self._consecutive_timeouts >= 5:
-                    self.last_error = "HX711 không phản hồi (Timeout DOUT > 0.3s)."
+                    self.last_error = "HX711 không phản hồi (Timeout DOUT > 0.45s)."
                     self.scale_online = False
                     self.is_online = False
                     if self._consecutive_timeouts % 5 == 0:
                         self._reset_hx711()
-                raise TimeoutError("HX711 không phản hồi (Timeout DOUT > 0.3s).")
+                raise TimeoutError("HX711 không phản hồi (Timeout DOUT > 0.45s).")
         self._consecutive_timeouts = 0
         self.last_error = None
         self.scale_online = True
@@ -284,20 +382,24 @@ class LoadcellManager:
 
         t_start = time.perf_counter()
         count = 0
-        for _ in range(24):
-            GPIO.output(self.sck_pin, True)
-            time.sleep(0.000001)
-            count = count << 1
-            GPIO.output(self.sck_pin, False)
-            time.sleep(0.000001)
-            if GPIO.input(self.dt_pin):
-                count += 1
-
-        # Xung thứ 25: Gain 128 Channel A (độ trễ 1µs tương thích rpi-lgpio)
-        GPIO.output(self.sck_pin, True)
-        time.sleep(0.000001)
-        GPIO.output(self.sck_pin, False)
-        time.sleep(0.000001)
+        sck = self.sck_pin
+        dt = self.dt_pin
+        if pi is not None:
+            trig = pi.gpio_trigger
+            read_dt = pi.read
+            for _ in range(24):
+                trig(sck, 2, 1)
+                count = (count << 1) | (1 if read_dt(dt) else 0)
+            trig(sck, 2, 1)
+        else:
+            g_out = GPIO.output
+            g_in = GPIO.input
+            for _ in range(24):
+                g_out(sck, True)
+                g_out(sck, False)
+                count = (count << 1) | (1 if g_in(dt) else 0)
+            g_out(sck, True)
+            g_out(sck, False)
         t_elapsed = time.perf_counter() - t_start
 
         # Nếu vòng lặp 24-bit mất > 12ms -> OS context switch làm sai xung SCK (>60µs) -> bỏ qua
@@ -602,7 +704,7 @@ class LoadcellManager:
             v = self._read_single_raw_hardware()
             if v is not None:
                 return float(v)
-            time.sleep(0.005)
+            time.sleep(0.001)
         raise RuntimeError("Không đọc được mẫu HX711 hợp lệ.")
 
     def _raw_to_unclamped_grams(self, raw_adc: float) -> float:
@@ -614,12 +716,15 @@ class LoadcellManager:
         return abs((raw_adc - self.offset) / self.scale_ratio)
 
     def _reader_loop(self) -> None:
-        """Luồng ĐỘC QUYỀN đọc GPIO HX711 ~15-20Hz: đẩy 30 mẫu thô sạch vào bộ đệm vòng & lọc 3 mẫu."""
-        interval = 0.05
+        """Luồng ĐỘC QUYỀN đọc GPIO HX711: bám sát tần số chip (10Hz/80Hz), đẩy 30 mẫu thô sạch vào bộ đệm vòng."""
+        mock_iv = 0.03
         while not self._stop_event.is_set():
             started = time.time()
+            cb = getattr(self, "_on_sample", None)
+            emit_args: tuple[float, bool, bool] | None = None
             try:
-                if self.mock_mode or (self.hardware_available and HAS_RPI_GPIO):
+                has_hw = getattr(self, "_pi", None) is not None or (self.hardware_available and HAS_RPI_GPIO)
+                if self.mock_mode or has_hw:
                     raw_adc = self._read_raw_once_for_loop()
                     now = time.time()
                     with self._raw_cond:
@@ -639,6 +744,7 @@ class LoadcellManager:
                         self.last_error = None
                         self.scale_online = True
                         self.is_online = True
+                        emit_args = (self.last_grams, True, self.is_stable)
                 else:
                     with self._lock:
                         self.scale_online = False
@@ -657,8 +763,9 @@ class LoadcellManager:
                         self.is_online = False
                         self.is_stable = False
                         if not self.last_error:
-                            self.last_error = "HX711 không phản hồi (Timeout DOUT > 0.3s)."
-                time.sleep(0.05)
+                            self.last_error = "HX711 không phản hồi (Timeout DOUT > 0.45s)."
+                        emit_args = (0.0, False, False)
+                time.sleep(0.02)
             except Exception as exc:
                 now = time.time()
                 with self._lock:
@@ -672,10 +779,20 @@ class LoadcellManager:
                         self.scale_online = False
                         self.is_online = False
                         self.is_stable = False
-                time.sleep(0.05)
+                        emit_args = (0.0, False, False)
+                time.sleep(0.02)
 
-            elapsed = time.time() - started
-            time.sleep(max(0.01, interval - elapsed))
+            if cb is not None and emit_args is not None:
+                try:
+                    cb(*emit_args)
+                except Exception:
+                    pass
+
+            if self.mock_mode:
+                elapsed = time.time() - started
+                time.sleep(max(0.005, mock_iv - elapsed))
+            else:
+                time.sleep(0.001)
 
     def _apply_rolling_median_filter(self, sample_g: float) -> float:
         """Rolling Median 3 mẫu: loại ngay dịch bit x2 / 0.5x & cập nhật tức thì khi đổi > 5.0g trong 2 nhịp."""
@@ -796,13 +913,38 @@ class LoadcellManager:
             self.current_weight = val
             self.last_sample_time = time.time()
             self.scale_online = True
+            st = self.is_stable
+        cb = getattr(self, "_on_sample", None)
+        if cb is not None:
+            try:
+                cb(val, True, st)
+            except Exception:
+                pass
 
     def cleanup(self) -> None:
         """Dừng luồng đọc và giải phóng tài nguyên GPIO an toàn."""
         self._stop_event.set()
-        if HAS_RPI_GPIO and GPIO is not None and not self.mock_mode:
+        cb = getattr(self, "_dt_cb", None)
+        if cb is not None:
             try:
-                GPIO.cleanup()
+                cb.cancel()
+            except Exception:
+                pass
+            self._dt_cb = None
+        pi = getattr(self, "_pi", None)
+        if pi is not None:
+            try:
+                pi.stop()
+                logger.info("[LOADCELL] Đã đóng kết nối pigpio HX711.")
+            except Exception as exc:
+                logger.warning(f"[LOADCELL] Lỗi pigpio.stop(): {exc}")
+            self._pi = None
+        if HAS_RPI_GPIO and GPIO is not None and not self.mock_mode and getattr(self, "_driver_nm", "rpi_gpio") == "rpi_gpio":
+            try:
+                try:
+                    GPIO.cleanup([self.sck_pin, self.dt_pin])
+                except TypeError:
+                    GPIO.cleanup()
                 logger.info("[LOADCELL] Đã giải phóng GPIO HX711.")
             except Exception as exc:
                 logger.warning(f"[LOADCELL] Lỗi GPIO.cleanup(): {exc}")
@@ -819,16 +961,17 @@ class LoadcellManager:
             err = self.last_error
             last_time = self.last_sample_time
 
+        drv = getattr(self, "_driver_nm", "mock" if self.mock_mode else ("pigpio" if getattr(self, "_pi", None) is not None else "rpi_gpio"))
         is_alive = online and (time.time() - last_time <= 1.5 if last_time > 0 else False)
         if self.mock_mode:
             status = "PASS (MOCK)"
             msg = "Cảm biến HX711 đang chạy giả lập (MOCK_HARDWARE=True)"
         elif is_alive and calibrated:
             status = "PASS"
-            msg = f"HX711 Online, đã hiệu chuẩn (scale_ratio={ratio:.4f})"
+            msg = f"HX711 Online ({drv}), đã hiệu chuẩn (scale_ratio={ratio:.4f})"
         elif is_alive:
             status = "WARN"
-            msg = "HX711 Online nhưng chưa hiệu chuẩn (thiếu calibration.json)"
+            msg = f"HX711 Online ({drv}) nhưng chưa hiệu chuẩn (thiếu calibration.json)"
         else:
             status = "FAIL"
             msg = err or "Cân HX711 mất tín hiệu (> 1.5s không có mẫu mới)"
@@ -842,6 +985,7 @@ class LoadcellManager:
             "is_stable": stable,
             "message": msg,
             "details": {
+                "driver": drv,
                 "dt_pin": self.dt_pin,
                 "sck_pin": self.sck_pin,
                 "invert_signal": self.invert_signal,

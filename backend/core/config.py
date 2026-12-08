@@ -106,7 +106,7 @@ class Settings:
     hx711_invert_signal: bool = _parse_bool(os.getenv("HX711_INVERT_SIGNAL"), default=True)
     hx711_zero_band_g: float = float(os.getenv("HX711_ZERO_BAND_G", "0.5"))
     hx711_median_samples: int = int(os.getenv("HX711_MEDIAN_SAMPLES", "15"))
-    weight_sample_hz: int = int(os.getenv("WEIGHT_SAMPLE_HZ", "10"))
+    weight_sample_hz: int = int(os.getenv("WEIGHT_SAMPLE_HZ", "25"))
 
     # State Machine thresholds (ổn định 0.8s với Δm < 2.5g; cần 3 mẫu < 8.0g mới về IDLE)
     idle_weight_g: float = float(os.getenv("IDLE_WEIGHT_G", "8.0"))
