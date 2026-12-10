@@ -76,9 +76,9 @@ def _find_tailscale_bin() -> str | None:
     return None
 
 
-def _probe_tailscale(ts_bin: str | None) -> tuple[bool, str, bool]:
+def _probe_tailscale(ts_bin: str | None) -> tuple[bool, str, bool, bool]:
     if not ts_bin:
-        return False, "", False
+        return False, "", False, False
     try:
         raw = subprocess.check_output(
             [ts_bin, "status", "--json"],
@@ -88,10 +88,12 @@ def _probe_tailscale(ts_bin: str | None) -> tuple[bool, str, bool]:
         )
         data = json.loads(raw)
         if data.get("BackendState") != "Running":
-            return False, "", False
+            return False, "", False, False
         dns_name = ((data.get("Self") or {}).get("DNSName") or "").rstrip(".")
         if not dns_name:
-            return False, "", False
+            return False, "", False, False
+        cert_domains = data.get("CertDomains") or []
+        https_ready = len(cert_domains) > 0
         serve_raw = subprocess.check_output(
             [ts_bin, "serve", "status", "--json"],
             stderr=subprocess.DEVNULL,
@@ -99,26 +101,28 @@ def _probe_tailscale(ts_bin: str | None) -> tuple[bool, str, bool]:
             timeout=2.0,
         ).strip()
         had_prior = bool(serve_raw and serve_raw != "{}")
-        return True, dns_name, had_prior
+        return True, dns_name, had_prior, https_ready
     except Exception:
-        return False, "", False
+        return False, "", False, False
 
 
 def _start_funnel_worker(
     ts_bin: str,
     port: int,
     dns_name: str,
+    https_ready: bool,
     stop_event: threading.Event,
     holder: dict[str, subprocess.Popen[str] | None],
 ) -> threading.Thread:
     def _run() -> None:
         health_url = f"http://127.0.0.1:{port}/health"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         ready = False
         for _ in range(80):
             if stop_event.is_set():
                 return
             try:
-                with urllib.request.urlopen(health_url, timeout=0.8) as resp:
+                with opener.open(health_url, timeout=0.8) as resp:
                     if resp.status == 200:
                         ready = True
                         break
@@ -143,14 +147,20 @@ def _start_funnel_worker(
                     line = raw_line.strip()
                     if not line:
                         continue
-                    if not announced and ("Available on the internet" in line or "https://" in line):
-                        print(f"[TUNNEL] Da mo cong Internet tai: https://{dns_name}")
+                    print(f"[TUNNEL] {line}", flush=True)
+                    if not announced and "Available on the internet" in line:
+                        print(f"[TUNNEL] SAN SANG TRUY CAP NGOAI MANG: https://{dns_name}", flush=True)
                         announced = True
-                    elif "https://" in line or "operator" in line.lower() or "denied" in line.lower() or "error" in line.lower():
-                        print(f"[TUNNEL] {line}")
+            rc = proc.wait()
+            if not stop_event.is_set() and rc != 0:
+                print(f"[TUNNEL] LOI (ma {rc}): Chua mo duoc https://{dns_name} ra Internet!", flush=True)
+                if not https_ready:
+                    print("[TUNNEL] Tai khoan Tailscale chua bat HTTPS Certificates.", flush=True)
+                    print("[TUNNEL] Hay vao https://login.tailscale.com/admin/dns -> bam 'Enable HTTPS',", flush=True)
+                print("[TUNNEL] Sau do chay 1 lan tren Pi: sudo tailscale set --operator=$USER && tailscale funnel 8000", flush=True)
         except Exception as exc:
             if not stop_event.is_set():
-                print(f"[TUNNEL] Khong the mo Tailscale Funnel: {exc}")
+                print(f"[TUNNEL] Khong the mo Tailscale Funnel: {exc}", flush=True)
 
     th = threading.Thread(target=_run, name="tailscale-funnel", daemon=True)
     th.start()
@@ -213,7 +223,7 @@ def print_startup_banner(lan_ips: list[str], public_url: str | None = None, tunn
     else:
         print(f"  Truy cập LAN       : http://<LAN-IP>:{port} (chưa phát hiện IP mạng LAN)")
     if public_url:
-        print(f"  Truy cập Ngoài Mạng: {public_url} (Tailscale Funnel)")
+        print(f"  Truy cập Ngoài Mạng: {public_url} (đang kích hoạt Tailscale Funnel...)")
     elif tunnel_hint:
         print(f"  Truy cập Ngoài Mạng: {tunnel_hint}")
     print(f"  Tài liệu API Docs  : http://127.0.0.1:{port}/docs")
@@ -233,7 +243,7 @@ def main() -> None:
         mode = "tailscale"
 
     ts_bin = _find_tailscale_bin() if mode != "off" else None
-    ts_ok, dns_name, had_prior = _probe_tailscale(ts_bin) if mode != "off" else (False, "", False)
+    ts_ok, dns_name, had_prior, https_ready = _probe_tailscale(ts_bin) if mode != "off" else (False, "", False, False)
     public_url = f"https://{dns_name}" if ts_ok else None
     tunnel_hint = None
     if mode != "off" and not ts_ok:
@@ -245,7 +255,7 @@ def main() -> None:
     stop_event = threading.Event()
     holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
     if ts_ok and ts_bin:
-        _start_funnel_worker(ts_bin, settings.port, dns_name, stop_event, holder)
+        _start_funnel_worker(ts_bin, settings.port, dns_name, https_ready, stop_event, holder)
 
     try:
         uvicorn.run(
