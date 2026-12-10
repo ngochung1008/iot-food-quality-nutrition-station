@@ -151,6 +151,12 @@ async def video_feed(request: Request):
     return StreamingResponse(
         frame_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -193,4 +199,6 @@ if __name__ == "__main__":
         reload=False,
         log_level="info",
         timeout_graceful_shutdown=1,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
     )

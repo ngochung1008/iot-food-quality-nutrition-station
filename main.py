@@ -7,8 +7,16 @@ Chạy trực tiếp từ thư mục gốc:
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import signal
 import socket
+import subprocess
 import sys
+import threading
+import time
+import urllib.request
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -57,7 +65,135 @@ def get_lan_ipv4_addresses() -> list[str]:
     return ips
 
 
-def print_startup_banner(lan_ips: list[str]) -> None:
+def _find_tailscale_bin() -> str | None:
+    exe = shutil.which("tailscale")
+    if exe:
+        return exe
+    if os.name == "nt":
+        win_path = Path(r"C:\Program Files\Tailscale\tailscale.exe")
+        if win_path.exists():
+            return str(win_path)
+    return None
+
+
+def _probe_tailscale(ts_bin: str | None) -> tuple[bool, str, bool]:
+    if not ts_bin:
+        return False, "", False
+    try:
+        raw = subprocess.check_output(
+            [ts_bin, "status", "--json"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2.5,
+        )
+        data = json.loads(raw)
+        if data.get("BackendState") != "Running":
+            return False, "", False
+        dns_name = ((data.get("Self") or {}).get("DNSName") or "").rstrip(".")
+        if not dns_name:
+            return False, "", False
+        serve_raw = subprocess.check_output(
+            [ts_bin, "serve", "status", "--json"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2.0,
+        ).strip()
+        had_prior = bool(serve_raw and serve_raw != "{}")
+        return True, dns_name, had_prior
+    except Exception:
+        return False, "", False
+
+
+def _start_funnel_worker(
+    ts_bin: str,
+    port: int,
+    dns_name: str,
+    stop_event: threading.Event,
+    holder: dict[str, subprocess.Popen[str] | None],
+) -> threading.Thread:
+    def _run() -> None:
+        health_url = f"http://127.0.0.1:{port}/health"
+        ready = False
+        for _ in range(80):
+            if stop_event.is_set():
+                return
+            try:
+                with urllib.request.urlopen(health_url, timeout=0.8) as resp:
+                    if resp.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                time.sleep(0.25)
+        if not ready or stop_event.is_set():
+            return
+        try:
+            proc = subprocess.Popen(
+                [ts_bin, "funnel", "--yes", str(port)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            holder["proc"] = proc
+            announced = False
+            if proc.stdout:
+                for raw_line in proc.stdout:
+                    if stop_event.is_set():
+                        break
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    if not announced and ("Available on the internet" in line or "https://" in line):
+                        print(f"[TUNNEL] Da mo cong Internet tai: https://{dns_name}")
+                        announced = True
+                    elif "https://" in line or "operator" in line.lower() or "denied" in line.lower() or "error" in line.lower():
+                        print(f"[TUNNEL] {line}")
+        except Exception as exc:
+            if not stop_event.is_set():
+                print(f"[TUNNEL] Khong the mo Tailscale Funnel: {exc}")
+
+    th = threading.Thread(target=_run, name="tailscale-funnel", daemon=True)
+    th.start()
+    return th
+
+
+def _stop_funnel_worker(
+    ts_bin: str | None,
+    had_prior: bool,
+    stop_event: threading.Event,
+    holder: dict[str, subprocess.Popen[str] | None],
+) -> None:
+    stop_event.set()
+    proc = holder.get("proc")
+    if proc and proc.poll() is None:
+        if os.name != "nt":
+            try:
+                proc.send_signal(signal.SIGINT)
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    if ts_bin and not had_prior:
+        try:
+            serve_raw = subprocess.check_output(
+                [ts_bin, "serve", "status", "--json"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2.0,
+            ).strip()
+            if serve_raw and serve_raw != "{}":
+                subprocess.run([ts_bin, "funnel", "reset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+        except Exception:
+            pass
+
+
+def print_startup_banner(lan_ips: list[str], public_url: str | None = None, tunnel_hint: str | None = None) -> None:
     """In khung thông tin khởi động kèm URL Local, LAN và API Docs."""
     port = settings.port
     mode_label = "MOCK (Giả lập Windows/Dev)" if settings.mock_hardware else "PRODUCTION (Phần cứng Pi 4)"
@@ -76,6 +212,10 @@ def print_startup_banner(lan_ips: list[str]) -> None:
             print(f"{prefix} http://{ip}:{port}")
     else:
         print(f"  Truy cập LAN       : http://<LAN-IP>:{port} (chưa phát hiện IP mạng LAN)")
+    if public_url:
+        print(f"  Truy cập Ngoài Mạng: {public_url} (Tailscale Funnel)")
+    elif tunnel_hint:
+        print(f"  Truy cập Ngoài Mạng: {tunnel_hint}")
     print(f"  Tài liệu API Docs  : http://127.0.0.1:{port}/docs")
     print(border)
     print("  Nhấn Ctrl+C để dừng trạm an toàn (tự động giải phóng Camera & GPIO).")
@@ -85,16 +225,42 @@ def print_startup_banner(lan_ips: list[str]) -> None:
 def main() -> None:
     import uvicorn
 
+    argv = set(sys.argv[1:])
+    mode = settings.public_tunnel
+    if "--local" in argv or "--no-public" in argv:
+        mode = "off"
+    elif "--public" in argv:
+        mode = "tailscale"
+
+    ts_bin = _find_tailscale_bin() if mode != "off" else None
+    ts_ok, dns_name, had_prior = _probe_tailscale(ts_bin) if mode != "off" else (False, "", False)
+    public_url = f"https://{dns_name}" if ts_ok else None
+    tunnel_hint = None
+    if mode != "off" and not ts_ok:
+        tunnel_hint = "Chưa bật (cần cài & chạy 'tailscale up' 1 lần nếu muốn mở link Internet)"
+
     lan_ips = get_lan_ipv4_addresses()
-    print_startup_banner(lan_ips)
-    uvicorn.run(
-        "backend.main:app",
-        host=settings.host,
-        port=settings.port,
-        reload=False,
-        log_level="info",
-        timeout_graceful_shutdown=1,
-    )
+    print_startup_banner(lan_ips, public_url=public_url, tunnel_hint=tunnel_hint)
+
+    stop_event = threading.Event()
+    holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
+    if ts_ok and ts_bin:
+        _start_funnel_worker(ts_bin, settings.port, dns_name, stop_event, holder)
+
+    try:
+        uvicorn.run(
+            "backend.main:app",
+            host=settings.host,
+            port=settings.port,
+            reload=False,
+            log_level="info",
+            timeout_graceful_shutdown=1,
+            proxy_headers=True,
+            forwarded_allow_ips="*",
+        )
+    finally:
+        if ts_ok:
+            _stop_funnel_worker(ts_bin, had_prior, stop_event, holder)
 
 
 if __name__ == "__main__":

@@ -149,6 +149,7 @@ class Settings:
     port: int = int(os.getenv("PORT", "8000"))
     debug: bool = _parse_bool(os.getenv("DEBUG"), default=False)
     cors_origins: str = os.getenv("CORS_ORIGINS", "*").strip()
+    public_tunnel: str = os.getenv("PUBLIC_TUNNEL", "auto").strip().lower()
     admin_pin: str = os.getenv("ADMIN_PIN", "").strip()
     jwt_secret: str = os.getenv("JWT_SECRET", "fresh-kitchen-enterprise-secret-2026").strip()
     jwt_expire_hours: int = int(os.getenv("JWT_EXPIRE_HOURS", "24"))
