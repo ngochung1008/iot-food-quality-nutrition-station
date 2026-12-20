@@ -458,8 +458,22 @@ class NutritionStationStateMachine:
         if self.camera:
             self.camera.set_overlay_detections([])
 
-    def update(self) -> str:
-        """Cập nhật một chu kỳ State Machine (gọi 10 lần/giây)."""
+    def _run_auto_inspect(self, w: float, from_async: bool = False) -> None:
+        try:
+            self._execute_inspection_unlocked(weight_gram=w, workflow_mode="AUTO", from_async=from_async)
+        except Exception as exc:
+            logger.exception(f"[STATE] Lỗi run_inspection tự động: {exc}")
+            with self._lock:
+                if self.scale.read_filtered_weight() < settings.idle_weight_g:
+                    self._clear_to_idle_locked()
+                else:
+                    self.state = StationState.CHECKOUT
+            self._emit("state_change", self.snapshot())
+        finally:
+            self._inspection_lock.release()
+
+    def update(self, async_inspect: bool = False) -> str:
+        """Cập nhật một chu kỳ State Machine."""
         w = self.scale.read_filtered_weight()
         need_inspect = False
         cleared_to_idle = False
@@ -545,11 +559,15 @@ class NutritionStationStateMachine:
                 logger.info("[STATE] Bỏ qua Luồng 1 AUTO vì Luồng 2 (_inspection_lock) đang chạy.")
                 need_inspect = False
             else:
-                try:
-                    with self._lock:
-                        if self._manual_override_active or self._current_load_committed:
-                            need_inspect = False
-                    if need_inspect:
+                cancel_inspect = False
+                with self._lock:
+                    if self._manual_override_active or self._current_load_committed:
+                        cancel_inspect = True
+                if cancel_inspect:
+                    need_inspect = False
+                    self._inspection_lock.release()
+                else:
+                    try:
                         if self.lcd:
                             self.lcd.display_station_status(
                                 StationState.INSPECTING.value,
@@ -559,17 +577,18 @@ class NutritionStationStateMachine:
                                 workflow_mode="AUTO",
                             )
                         self._emit("state_change", self.snapshot())
-                        self._execute_inspection_unlocked(weight_gram=w, workflow_mode="AUTO")
-                except Exception as exc:
-                    logger.exception(f"[STATE] Lỗi run_inspection tự động: {exc}")
-                    with self._lock:
-                        if self.scale.read_filtered_weight() < settings.idle_weight_g:
-                            self._clear_to_idle_locked()
-                        else:
-                            self.state = StationState.CHECKOUT
-                    self._emit("state_change", self.snapshot())
-                finally:
-                    self._inspection_lock.release()
+                    except Exception:
+                        self._inspection_lock.release()
+                        raise
+                    if async_inspect:
+                        threading.Thread(
+                            target=self._run_auto_inspect,
+                            args=(w, True),
+                            name="auto-ai-inspect",
+                            daemon=True,
+                        ).start()
+                    else:
+                        self._run_auto_inspect(w, False)
 
         # Cập nhật LCD 16x2 real-time (ưu tiên chu trình xoay trang tổng kết phiên 10s)
         if self.lcd:
@@ -657,6 +676,7 @@ class NutritionStationStateMachine:
         override_label: str | None = None,
         override_quality: str | None = None,
         workflow_mode: str = "AUTO",
+        from_async: bool = False,
     ) -> dict[str, Any]:
         """Thực thi nhận diện AI và ghi nhận phiếu bên trong _inspection_lock."""
         if self.lcd and hasattr(self.lcd, "clear_summary"):
@@ -840,6 +860,14 @@ class NutritionStationStateMachine:
         batch_code = f"LOT-{time.strftime('%Y%m%d-%H%M%S')}"
         act = nutrition.get("actual", {})
         manual_overridden = bool(override_label and override_label.strip().lower() != raw_ai_class.strip().lower())
+        sam_id:str|None=None
+        if frame is not None and w>=5.0:
+            try:
+                from backend.services.train_service import train_svc
+                q_src="STATION_OVERRIDE" if manual_overridden else "STATION_AUTO"
+                Sam=train_svc.queue_raw(frame,raw_ai_class,raw_ai_conf,detected_class,src=q_src,note=f"KL {w:.1f}g")
+                if Sam:sam_id=Sam["id"]
+            except Exception:pass
         override_note = (
             f"Thủ công xác nhận (AI gốc: {raw_ai_class} {round(raw_ai_conf * 100):.0f}%)"
             if manual_overridden
@@ -848,6 +876,7 @@ class NutritionStationStateMachine:
 
         inspection_result = {
             "batch_code": batch_code,
+            "sample_id":sam_id,
             "timestamp": utc_now_iso(),
             "local_date": local_today_str(),
             "workflow_mode": wf_mode,
@@ -887,6 +916,10 @@ class NutritionStationStateMachine:
         }
 
         with self._lock:
+            if from_async and self.state != StationState.INSPECTING:
+                if self.camera:
+                    self.camera.set_overlay_detections([])
+                return inspection_result
             self.current_inspection = inspection_result
             if w >= settings.idle_weight_g:
                 self.state = StationState.CHECKOUT
@@ -1102,6 +1135,12 @@ class NutritionStationStateMachine:
                 self.current_inspection["committed"] = bool(load_locked)
                 self.current_inspection["weight_locked"] = bool(load_locked)
                 locked_log_id = self._current_load_log_id if load_locked else None
+                sam_id=self.current_inspection.get("sample_id")
+                if sam_id:
+                    try:
+                        from backend.database.crud import upd_ai_sam
+                        upd_ai_sam(sam_id,lbl_cls=nutrition.get("class_name",class_name),st="PENDING",src="STATION_OVERRIDE",note=override_note)
+                    except Exception:pass
                 if load_locked:
                     self._active_batch_class = nutrition.get("class_name", class_name)
                 self.record_session_entry(self.current_inspection)

@@ -13,10 +13,15 @@ sudo apt-get install -y \
     python3-pip python3-opencv python3-numpy \
     python3-rpi.gpio python3-smbus i2c-tools \
     git curl
+sudo apt-get install -y pigpio python3-pigpio || true
 
-echo ">>> [2/5] Bật giao tiếp I2C (nếu chưa bật)..."
+echo ">>> [2/5] Bật giao tiếp I2C & daemon pigpiod (nếu chưa bật)..."
 if command -v raspi-config &> /dev/null; then
     sudo raspi-config nonint do_i2c 0 || true
+fi
+if command -v pigpiod &> /dev/null; then
+    sudo systemctl enable pigpiod || true
+    sudo systemctl start pigpiod || true
 fi
 
 echo ">>> [3/5] Cài đặt thư viện Python cho Raspberry Pi 4 (bao gồm NCNN & RPLCD)..."

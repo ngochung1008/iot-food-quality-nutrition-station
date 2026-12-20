@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,24 @@ def _resolve_model_dir() -> Path:
         if (folder / "model.ncnn.param").exists() and (folder / "model.ncnn.bin").exists():
             return folder
     return ROOT_DIR / "ai_engine" / "models"
+def _resolve_meta(folder:Path)->Path:
+    p_js=folder/"metadata.json"
+    if p_js.exists():return p_js
+    p_ym=folder/"metadata.yaml"
+    if p_ym.exists():return p_ym
+    return p_js
+def _resolve_size(meta_path:Path)->int:
+    raw=os.getenv("AI_INPUT_SIZE","").strip()
+    if raw:
+        try:return int(raw)
+        except ValueError:pass
+    if meta_path.exists() and meta_path.suffix.lower()==".json":
+        try:
+            Meta=json.loads(meta_path.read_text(encoding="utf-8"))
+            sz=int(Meta.get("input_size",0))
+            if sz>0:return sz
+        except Exception:pass
+    return 416
 
 
 def _determine_mock_hardware() -> bool:
@@ -64,6 +83,8 @@ class Settings:
     frontend_public_dir: Path = ROOT_DIR / "frontend" / "public"
     data_dir: Path = ROOT_DIR / "data"
     db_path: Path = ROOT_DIR / "backend" / "data" / "nutrition_station.db"
+    train_dir:Path=ROOT_DIR/"backend"/"data"/"finetune_samples"
+    ver_dir:Path=ROOT_DIR/"backend"/"data"/"model_versions"
     capture_dir: Path = ROOT_DIR / "captures"
     calibration_file: Path = ROOT_DIR / "hardware" / "calibration.json"
 
@@ -71,7 +92,7 @@ class Settings:
     model_dir: Path = _resolve_model_dir()
     ncnn_param_path: Path = model_dir / "model.ncnn.param"
     ncnn_bin_path: Path = model_dir / "model.ncnn.bin"
-    ncnn_metadata_path: Path = model_dir / "metadata.yaml"
+    ncnn_metadata_path: Path = _resolve_meta(model_dir)
     vtn_fct_path: Path = ROOT_DIR / "data" / "datasets_curated" / "nutrition" / "vtn_fct_2007.json"
 
     # Chế độ giả lập phần cứng
@@ -85,7 +106,7 @@ class Settings:
     hx711_invert_signal: bool = _parse_bool(os.getenv("HX711_INVERT_SIGNAL"), default=True)
     hx711_zero_band_g: float = float(os.getenv("HX711_ZERO_BAND_G", "0.5"))
     hx711_median_samples: int = int(os.getenv("HX711_MEDIAN_SAMPLES", "15"))
-    weight_sample_hz: int = int(os.getenv("WEIGHT_SAMPLE_HZ", "10"))
+    weight_sample_hz: int = int(os.getenv("WEIGHT_SAMPLE_HZ", "25"))
 
     # State Machine thresholds (ổn định 0.8s với Δm < 2.5g; cần 3 mẫu < 8.0g mới về IDLE)
     idle_weight_g: float = float(os.getenv("IDLE_WEIGHT_G", "8.0"))
@@ -120,7 +141,7 @@ class Settings:
     ai_strategy: str = os.getenv("AI_STRATEGY", "auto").strip().lower()
     ai_confidence_threshold: float = float(os.getenv("AI_CONFIDENCE_THRESHOLD", "0.35"))
     ai_nms_iou_threshold: float = float(os.getenv("AI_NMS_IOU_THRESHOLD", "0.45"))
-    ai_input_size: int = int(os.getenv("AI_INPUT_SIZE", "416"))
+    ai_input_size: int = _resolve_size(_resolve_meta(model_dir))
     ai_num_threads: int = int(os.getenv("AI_NUM_THREADS", "2"))
 
     # Server & Security
@@ -128,6 +149,7 @@ class Settings:
     port: int = int(os.getenv("PORT", "8000"))
     debug: bool = _parse_bool(os.getenv("DEBUG"), default=False)
     cors_origins: str = os.getenv("CORS_ORIGINS", "*").strip()
+    public_tunnel: str = os.getenv("PUBLIC_TUNNEL", "auto").strip().lower()
     admin_pin: str = os.getenv("ADMIN_PIN", "").strip()
     jwt_secret: str = os.getenv("JWT_SECRET", "fresh-kitchen-enterprise-secret-2026").strip()
     jwt_expire_hours: int = int(os.getenv("JWT_EXPIRE_HOURS", "24"))
@@ -135,6 +157,8 @@ class Settings:
     def ensure_dirs(self) -> None:
         """Tạo các thư mục runtime cần thiết nếu chưa tồn tại."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.train_dir.mkdir(parents=True,exist_ok=True)
+        self.ver_dir.mkdir(parents=True,exist_ok=True)
         self.capture_dir.mkdir(parents=True, exist_ok=True)
         self.calibration_file.parent.mkdir(parents=True, exist_ok=True)
 

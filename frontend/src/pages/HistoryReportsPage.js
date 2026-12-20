@@ -3,6 +3,7 @@
  */
 import { apiClient, downloadProtectedFile, getAuthSession } from "../services/apiClient.js";
 import { paginateList, renderPaginationBar } from "../components/pagination.js";
+import { initSubtabs } from "../components/subtabs.js";
 
 export class HistoryReportsPage {
   constructor(toast) {
@@ -24,11 +25,18 @@ export class HistoryReportsPage {
     const canDeleteLog = Boolean(user && user.role === "CHEF");
 
     rootEl.innerHTML = `
-      <div style="display:flex; flex-direction:column; gap:18px;">
-        <div class="kpi-grid" id="hr-kpi-grid">
+      <div>
+        <div class="kpi-grid compact" id="hr-kpi-grid">
           <div class="card"><div class="macro-label">Đang tải thống kê...</div></div>
         </div>
 
+        <div class="subtab-bar" role="tablist" aria-label="Phân khu báo cáo">
+          <button class="subtab-btn active" data-subtab="logs" type="button">Nhật ký nhập kho</button>
+          <button class="subtab-btn" data-subtab="charts" type="button">Biểu đồ thống kê</button>
+          <button class="subtab-btn" data-subtab="foods" type="button">Bảng dinh dưỡng chuẩn</button>
+        </div>
+
+        <section class="subtab-panel is-hidden" data-subtab="charts">
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
@@ -48,7 +56,9 @@ export class HistoryReportsPage {
             </div>
           </div>
         </div>
+        </section>
 
+        <section class="subtab-panel" data-subtab="logs">
         <div class="card">
           <div class="card-head">
             <h3 class="card-title">Nhật Ký Tiếp Nhận &amp; Kiểm Định Thực Phẩm</h3>
@@ -90,7 +100,9 @@ export class HistoryReportsPage {
           </div>
           <div id="hr-logs-pagination"></div>
         </div>
+        </section>
 
+        <section class="subtab-panel is-hidden" data-subtab="foods">
         <div class="card">
           <div class="card-head">
             <h3 class="card-title">Bảng Thành Phần Dinh Dưỡng Chuẩn (64 Lớp YOLO26n - per 100g)</h3>
@@ -116,9 +128,18 @@ export class HistoryReportsPage {
           </div>
           <div id="hr-foods-pagination"></div>
         </div>
+        </section>
       </div>
     `;
 
+    initSubtabs(rootEl, "logs", (key) => {
+      if (key === "charts") {
+        requestAnimationFrame(() => {
+          this.chart?.resize();
+          this.macroChart?.resize();
+        });
+      }
+    });
     this._bindEvents();
     await Promise.all([this.loadAnalytics(), this.loadLogs(), this.loadFoods()]);
   }

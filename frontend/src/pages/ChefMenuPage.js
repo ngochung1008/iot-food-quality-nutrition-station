@@ -5,6 +5,7 @@
  */
 import { apiClient, getAuthSession } from "../services/apiClient.js";
 import { paginateList, renderPaginationBar } from "../components/pagination.js";
+import { initSubtabs } from "../components/subtabs.js";
 
 export class ChefMenuPage {
   constructor(toast) {
@@ -25,8 +26,14 @@ export class ChefMenuPage {
   async mount(rootEl) {
     const today = new Date().toISOString().slice(0, 10);
     rootEl.innerHTML = `
-      <div style="display:flex; flex-direction:column; gap:18px;">
-        <!-- Phần 1: Lập thực đơn bữa ăn & Sinh Phiếu Yêu Cầu Nguyên Liệu -->
+      <div>
+        <div class="subtab-bar" role="tablist" aria-label="Phân khu thực đơn">
+          <button class="subtab-btn active" data-subtab="plan" type="button">Lập kế hoạch &amp; Đẩy phiếu</button>
+          <button class="subtab-btn" data-subtab="orders" type="button">Phiếu đã đẩy</button>
+          <button class="subtab-btn" data-subtab="dishes" type="button">Tạo món ăn mới</button>
+        </div>
+
+        <section class="subtab-panel" data-subtab="plan">
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
@@ -131,8 +138,9 @@ export class ChefMenuPage {
             </button>
           </div>
         </div>
+        </section>
 
-        <!-- Phần 2: Danh sách Phiếu Yêu Cầu Nguyên Liệu đã tạo -->
+        <section class="subtab-panel is-hidden" data-subtab="orders">
         <div class="card">
           <div class="card-head">
             <h3 class="card-title">Trạng Thái Các Phiếu Yêu Cầu Nguyên Liệu Tại Trạm Cân</h3>
@@ -158,8 +166,9 @@ export class ChefMenuPage {
           </div>
           <div id="chef-orders-pagination"></div>
         </div>
+        </section>
 
-        <!-- Phần 3: Tạo mới Món ăn chuẩn từ 64 nguyên liệu trong Dataset -->
+        <section class="subtab-panel is-hidden" data-subtab="dishes">
         <div class="card">
           <div class="card-head">
             <h3 class="card-title">Tạo Mới Món Ăn Chuẩn (Chỉ Dùng 64 Nguyên Liệu YOLO26n)</h3>
@@ -185,9 +194,11 @@ export class ChefMenuPage {
             <button id="btn-save-dish" class="btn btn-green" type="button">Lưu món ăn mới vào thực đơn</button>
           </div>
         </div>
+        </section>
       </div>
     `;
 
+    initSubtabs(rootEl, "plan");
     await this.loadData();
     this._bindEvents();
   }

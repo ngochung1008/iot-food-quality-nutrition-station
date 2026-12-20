@@ -103,6 +103,10 @@ class StationService:
     def __init__(self) -> None:
         self._started = False
         self._stop_event = threading.Event()
+        self._loop_ev = threading.Event()
+        self._ws_lock = threading.Lock()
+        self._last_ws_sig: tuple[float, bool, bool] | None = None
+        self._last_ws_ts: float = 0.0
         self._worker_thread: threading.Thread | None = None
         self._commit_lock = threading.RLock()
         self.ws_hub = WebSocketHub()
@@ -151,6 +155,11 @@ class StationService:
         self.lcd = LCDDisplayManager()
         self.gpio_panel = GPIOPanelManager()
         self.detector = build_detector()
+        try:
+            from backend.services.train_service import train_svc
+            train_svc.init_base()
+        except Exception as exc:
+            logger.warning(f"[STATION] Lỗi khởi tạo base version AI: {exc}")
         self.camera.start()
 
         self.state_machine = NutritionStationStateMachine(
@@ -170,8 +179,11 @@ class StationService:
             lcd=self.lcd,
         )
         self.gpio_panel.start()
+        if hasattr(self.scale, "set_on_sample"):
+            self.scale.set_on_sample(self._on_scale_sample)
 
         self._stop_event.clear()
+        self._loop_ev.clear()
         self._worker_thread = threading.Thread(
             target=self._run_loop,
             name="station-orchestrator",
@@ -188,6 +200,9 @@ class StationService:
         if not self._started:
             return
         self._stop_event.set()
+        self._loop_ev.set()
+        if self.scale and hasattr(self.scale, "set_on_sample"):
+            self.scale.set_on_sample(None)
         if self._worker_thread and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=1.5)
         if self.gpio_panel:
@@ -201,6 +216,16 @@ class StationService:
         self._started = False
         logger.info("[STATION] Đã dừng hệ thống và giải phóng phần cứng.")
 
+    def reload_detector(self)->Any:
+        det=build_detector()
+        if self.state_machine is not None:
+            with self.state_machine._inspection_lock:
+                self.detector=det
+                self.state_machine.detector=det
+        else:
+            self.detector=det
+        logger.info(f"[STATION] Đã nạp nóng AI Detector (backend={det.backend})")
+        return det
     def toggle_session(self, order_id: str | None = None) -> dict[str, Any]:
         """Bắt đầu hoặc Kết thúc & Tổng kết phiên kiểm tra (gọi từ BTN 2 hoặc Web)."""
         assert self.state_machine
@@ -247,21 +272,64 @@ class StationService:
     def _on_station_event(self, event_type: str, payload: dict[str, Any]) -> None:
         self.ws_hub.broadcast_sync({"event": event_type, "data": payload})
 
+    def _broadcast_telemetry(self, snap: dict[str, Any] | None = None) -> None:
+        sm = self.state_machine
+        if sm is None:
+            return
+        data = snap if snap is not None else sm.telemetry_snapshot()
+        with self._ws_lock:
+            self._last_ws_sig = (
+                round(float(data.get("weight_gram", 0.0)), 1),
+                bool(data.get("scale_online", False)),
+                bool(data.get("is_stable", False)),
+            )
+            self._last_ws_ts = time.monotonic()
+        self.ws_hub.broadcast_sync({"event": "telemetry", "data": data})
+
+    def _on_scale_sample(self, grams: float, online: bool, stable: bool) -> None:
+        sm = self.state_machine
+        if sm is None or self._stop_event.is_set():
+            return
+        sig = (round(float(grams), 1), bool(online), bool(stable))
+        now = time.monotonic()
+        emit_now = False
+        wake_sm = False
+        with self._ws_lock:
+            prev = self._last_ws_sig
+            elapsed = now - self._last_ws_ts
+            if prev is None:
+                emit_now = True
+                wake_sm = True
+            else:
+                state_flip = (sig[1] != prev[1]) or (sig[2] != prev[2])
+                delta_w = abs(sig[0] - prev[0])
+                if state_flip or (delta_w >= 0.5 and elapsed >= 0.015) or (delta_w >= 0.1 and elapsed >= 0.02):
+                    emit_now = True
+                    wake_sm = True
+                elif elapsed >= max(0.02, 1.0 / max(1, settings.weight_sample_hz)):
+                    emit_now = True
+        if wake_sm:
+            self._loop_ev.set()
+        if emit_now:
+            self._broadcast_telemetry()
+
     def _run_loop(self) -> None:
         interval = 1.0 / max(1, settings.weight_sample_hz)
         while not self._stop_event.is_set():
             started = time.time()
             try:
                 if self.state_machine is not None:
-                    self.state_machine.update()
-                    self.ws_hub.broadcast_sync({
-                        "event": "telemetry",
-                        "data": self.state_machine.telemetry_snapshot(),
-                    })
+                    self.state_machine.update(async_inspect=True)
+                    with self._ws_lock:
+                        need_beat = (time.monotonic() - self._last_ws_ts) >= (interval * 0.85)
+                    if need_beat:
+                        self._broadcast_telemetry()
             except Exception as exc:
                 logger.exception(f"[STATION] Lỗi trong vòng lặp điều phối: {exc}")
             elapsed = time.time() - started
-            time.sleep(max(0.02, interval - elapsed))
+            wait_s = max(0.005, interval - elapsed)
+            self._loop_ev.wait(timeout=wait_s)
+            self._loop_ev.clear()
 
     def get_hardware_diagnostics(self) -> dict[str, Any]:
         """Tổng hợp trạng thái Raspberry Pi 4, Camera, HX711, LCD và AI NCNN."""
@@ -272,15 +340,18 @@ class StationService:
         gpio_st = self.gpio_panel.get_status() if self.gpio_panel else {"status": "WARN", "leds": {}}
 
         ai_ready = bool(self.detector.is_ready)
+        ai_tsk=getattr(self.detector,"task","detect")
+        ai_lbl="YOLO26n-cls" if ai_tsk=="classify" else "YOLO26n"
         ai_st = {
             "status": "PASS" if ai_ready else "PASS (MOCK)" if settings.mock_hardware else "WARN",
             "strategy": getattr(self.detector, "name", "ncnn"),
             "backend": getattr(self.detector, "backend", "mock"),
+            "task": ai_tsk,
             "is_ready": ai_ready,
             "classes_count": getattr(self.detector, "num_classes", 64),
-            "input_size": settings.ai_input_size,
+            "input_size": getattr(self.detector,"input_size",settings.ai_input_size),
             "message": (
-                f"YOLO26n sẵn sàng ({getattr(self.detector, 'backend', '').upper()})"
+                f"{ai_lbl} sẵn sàng ({getattr(self.detector, 'backend', '').upper()})"
                 if ai_ready
                 else "Đang chạy Mock AI (MOCK_HARDWARE=True)"
                 if settings.mock_hardware
@@ -290,6 +361,8 @@ class StationService:
                 "param_exists": settings.ncnn_param_path.exists(),
                 "bin_exists": settings.ncnn_bin_path.exists(),
                 "metadata_exists": settings.ncnn_metadata_path.exists(),
+                "metadata_name": settings.ncnn_metadata_path.name,
+                "torchscript_exists": (settings.model_dir/"model.pt").exists(),
                 "model_dir": str(settings.model_dir),
             },
         }

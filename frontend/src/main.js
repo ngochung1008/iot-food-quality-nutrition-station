@@ -5,6 +5,7 @@
  * - Tích hợp ngăn kéo Mock thu gọn ở góc dưới bên phải khi MOCK_HARDWARE=True.
  */
 import { mountMockDrawer, updateMockLedPanel } from "./components/MockControlBar.js";
+import { AITrainingPage } from "./pages/AITrainingPage.js";
 import { ChefMenuPage } from "./pages/ChefMenuPage.js";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage.js";
 import { HistoryReportsPage } from "./pages/HistoryReportsPage.js";
@@ -29,6 +30,7 @@ function showToast(message, type = "info") {
 const ROLE_TABS = {
   ADMIN: [
     { key: "diagnostics", label: "Phần Cứng & Hiệu Chuẩn" },
+    { key: "training", label: "Huấn Luyện AI" },
     { key: "users", label: "Quản Lý Tài Khoản" },
   ],
   CHEF: [
@@ -41,9 +43,9 @@ const ROLE_TABS = {
 };
 
 const ROLE_LABEL = {
-  ADMIN: "Quản trị Hệ thống & Phần cứng",
-  CHEF: "Đầu bếp trưởng & Kế toán Kho",
-  RECEIVER: "Thủ kho & Kiểm định Quầy",
+  ADMIN: "ADMIN",
+  CHEF: "Đầu bếp",
+  RECEIVER: "Thủ kho",
 };
 
 const ROLE_BADGE_CLASS = {
@@ -57,6 +59,7 @@ const pages = {
   chef: new ChefMenuPage(showToast),
   reports: new HistoryReportsPage(showToast),
   diagnostics: new DiagnosticsPage(showToast),
+  training: new AITrainingPage(showToast),
   users: new UsersPage(showToast),
 };
 
@@ -79,6 +82,7 @@ function renderLoginScreen() {
 }
 
 async function switchPage(key) {
+  pages[activePageKey]?.unmount?.();
   const allowedTabs = ROLE_TABS[currentUser?.role] || [];
   if (!allowedTabs.some((t) => t.key === key)) {
     key = allowedTabs[0]?.key || "station";
@@ -98,11 +102,13 @@ function updateTopBadges(snap) {
   const sub = document.getElementById("station-subtitle");
   const modePill = document.getElementById("mode-pill");
   if (sub && snap.station_name) {
-    sub.textContent = `${snap.station_name} (${snap.station_id})`;
+    sub.textContent = snap.station_name;
+    sub.title = `${snap.station_name} (${snap.station_id || ""})`;
   }
   if (modePill) {
-    modePill.className = snap.mock_hardware ? "badge badge-warning" : "badge badge-success";
-    modePill.textContent = snap.mock_hardware ? "MOCK_HARDWARE=True" : "PI 4 HARDWARE";
+    modePill.className = snap.mock_hardware ? "status-chip badge-warning" : "status-chip badge-success";
+    modePill.textContent = snap.mock_hardware ? "MOCK" : "PI 4";
+    modePill.title = snap.mock_hardware ? "Chế độ giả lập Windows/Dev" : "Phần cứng Raspberry Pi 4";
   }
 }
 
@@ -125,11 +131,11 @@ async function enterAuthenticatedShell() {
       <nav class="nav-tabs" aria-label="Điều hướng">${tabsHtml}</nav>
 
       <div class="user-cluster">
-        <span id="ws-status-pill" class="badge badge-warning">
-          <span class="dot dot-warn"></span> Đang kết nối WS
+        <span id="ws-status-pill" class="status-chip badge-warning" title="Đang kết nối WebSocket">
+          <span class="dot dot-warn"></span> WS
         </span>
-        <span id="mode-pill" class="badge badge-neutral">MODE: —</span>
-        <span class="badge ${ROLE_BADGE_CLASS[currentUser.role] || "badge-success"}">${currentUser.full_name} — ${ROLE_LABEL[currentUser.role] || currentUser.role}</span>
+        <span id="mode-pill" class="status-chip badge-neutral">—</span>
+        <span class="status-chip ${ROLE_BADGE_CLASS[currentUser.role] || "badge-success"}">${currentUser.full_name} · ${ROLE_LABEL[currentUser.role] || currentUser.role}</span>
         <button id="btn-logout" class="btn btn-sm btn-outline" type="button">Đăng xuất</button>
       </div>
     </header>
@@ -144,6 +150,7 @@ async function enterAuthenticatedShell() {
   });
 
   document.getElementById("btn-logout")?.addEventListener("click", () => {
+    pages[activePageKey]?.unmount?.();
     clearAuthSession();
     currentUser = null;
     showToast("Đã đăng xuất", "info");
@@ -182,6 +189,10 @@ async function enterAuthenticatedShell() {
         pages[activePageKey]?.onOrderEvent?.(msg.data?.order || null);
         return;
       }
+      if (msg.event === "ai_train_progress" || msg.event === "ai_version_changed") {
+        pages[activePageKey]?.onTrainingEvent?.(msg);
+        return;
+      }
       if (msg.event === "system_shutdown") {
         showToast("Nút nguồn đã kích hoạt tắt máy Raspberry Pi an toàn...", "warning");
         return;
@@ -211,11 +222,13 @@ async function enterAuthenticatedShell() {
       const wsPill = document.getElementById("ws-status-pill");
       if (!wsPill) return;
       if (connected) {
-        wsPill.className = "badge badge-success";
-        wsPill.innerHTML = `<span class="dot dot-ok"></span> WebSocket Online`;
+        wsPill.className = "status-chip badge-success";
+        wsPill.title = "WebSocket Online";
+        wsPill.innerHTML = `<span class="dot dot-ok"></span> WS`;
       } else {
-        wsPill.className = "badge badge-danger";
-        wsPill.innerHTML = `<span class="dot dot-err"></span> Mất kết nối WS`;
+        wsPill.className = "status-chip badge-danger";
+        wsPill.title = "Mất kết nối WebSocket";
+        wsPill.innerHTML = `<span class="dot dot-err"></span> Mất WS`;
       }
     }
   );

@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.api.routes_ai import router as ai_router
 from backend.api.routes_auth import router as auth_router
 from backend.api.routes_foods import router as foods_router
 from backend.api.routes_hardware import router as hardware_router
@@ -77,8 +78,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def disable_frontend_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path == "/main.js" or path.startswith(("/assets/", "/components/", "/pages/", "/services/")):
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
 # Đăng ký REST API routers
 app.include_router(auth_router)
+app.include_router(ai_router)
 app.include_router(kitchen_router)
 app.include_router(station_router)
 app.include_router(hardware_router)
@@ -87,6 +98,7 @@ app.include_router(reports_router)
 
 # Phục vụ ảnh chụp kiểm định và static assets của Frontend tách biệt
 app.mount("/captures", StaticFiles(directory=str(settings.capture_dir)), name="captures")
+app.mount("/finetune_samples",StaticFiles(directory=str(settings.train_dir)),name="finetune_samples")
 if settings.frontend_public_dir.exists():
     app.mount("/public", StaticFiles(directory=str(settings.frontend_public_dir)), name="public")
 if settings.frontend_dir.exists():
@@ -139,6 +151,12 @@ async def video_feed(request: Request):
     return StreamingResponse(
         frame_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -181,4 +199,6 @@ if __name__ == "__main__":
         reload=False,
         log_level="info",
         timeout_graceful_shutdown=1,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
     )
